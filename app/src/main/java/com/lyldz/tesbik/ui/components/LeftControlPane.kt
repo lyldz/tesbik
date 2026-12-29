@@ -1,0 +1,780 @@
+package com.lyldz.tesbik.ui.components
+
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.LocalIndication
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.scale
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.lyldz.tesbik.data.BeadMaterial
+import com.lyldz.tesbik.data.TesbihUiState
+import com.lyldz.tesbik.ui.theme.TesbihBeadSwatch
+import com.lyldz.tesbik.ui.theme.TesbihTheme
+import com.lyldz.tesbik.ui.theme.rememberReducedMotion
+import kotlin.math.cos
+import kotlin.math.sin
+
+/**
+ * Hand-drawn 24dp vector glyphs (core-only, no material-icons-extended).
+ * Drawn in a 24x24 viewport with a consistent rounded stroke.
+ */
+internal enum class TesbihGlyph {
+    Settings, SoundOn, SoundOff, Vibration, Reset, Plus, Close, Trash, Check, ChevronRight,
+}
+
+@Composable
+internal fun TesbihGlyphIcon(
+    glyph: TesbihGlyph,
+    tint: Color,
+    modifier: Modifier = Modifier,
+    strokeWidth: Dp = 1.9.dp,
+) {
+    Canvas(modifier = modifier) {
+        val u = size.minDimension / 24f
+        if (u <= 0f) return@Canvas
+        val sw = (strokeWidth.toPx() / u).coerceAtLeast(1.1f)
+        val stroke = Stroke(width = sw, cap = StrokeCap.Round, join = StrokeJoin.Round)
+        scale(scaleX = u, scaleY = u, pivot = Offset.Zero) {
+            when (glyph) {
+                TesbihGlyph.Settings -> {
+                    drawCircle(tint, radius = 2.9f, center = Offset(12f, 12f), style = stroke)
+                    drawCircle(tint, radius = 6.4f, center = Offset(12f, 12f), style = stroke)
+                    for (k in 0 until 8) {
+                        val a = Math.toRadians((k * 45).toDouble())
+                        val dx = cos(a).toFloat()
+                        val dy = sin(a).toFloat()
+                        drawLine(
+                            color = tint,
+                            start = Offset(12f + dx * 7.2f, 12f + dy * 7.2f),
+                            end = Offset(12f + dx * 9.5f, 12f + dy * 9.5f),
+                            strokeWidth = sw,
+                            cap = StrokeCap.Round,
+                        )
+                    }
+                }
+
+                TesbihGlyph.SoundOn, TesbihGlyph.SoundOff -> {
+                    val speaker = Path().apply {
+                        moveTo(3.0f, 9.2f)
+                        lineTo(6.9f, 9.2f)
+                        lineTo(11.3f, 5.0f)
+                        lineTo(11.3f, 19.0f)
+                        lineTo(6.9f, 14.8f)
+                        lineTo(3.0f, 14.8f)
+                        close()
+                    }
+                    drawPath(speaker, tint)
+                    if (glyph == TesbihGlyph.SoundOn) {
+                        drawArc(
+                            color = tint,
+                            startAngle = -42f,
+                            sweepAngle = 84f,
+                            useCenter = false,
+                            topLeft = Offset(11.3f - 4.4f, 12f - 4.4f),
+                            size = Size(8.8f, 8.8f),
+                            style = stroke,
+                        )
+                        drawArc(
+                            color = tint,
+                            startAngle = -46f,
+                            sweepAngle = 92f,
+                            useCenter = false,
+                            topLeft = Offset(11.3f - 7.5f, 12f - 7.5f),
+                            size = Size(15.0f, 15.0f),
+                            style = stroke,
+                        )
+                    } else {
+                        drawLine(tint, Offset(15.0f, 9.6f), Offset(20.4f, 15.0f), strokeWidth = sw, cap = StrokeCap.Round)
+                        drawLine(tint, Offset(20.4f, 9.6f), Offset(15.0f, 15.0f), strokeWidth = sw, cap = StrokeCap.Round)
+                    }
+                }
+
+                TesbihGlyph.Vibration -> {
+                    drawRoundRect(
+                        color = tint,
+                        topLeft = Offset(8.6f, 4.0f),
+                        size = Size(6.8f, 16f),
+                        cornerRadius = CornerRadius(1.8f),
+                        style = stroke,
+                    )
+                    drawLine(tint, Offset(5.6f, 8.2f), Offset(5.6f, 15.8f), strokeWidth = sw, cap = StrokeCap.Round)
+                    drawLine(tint, Offset(3.2f, 10f), Offset(3.2f, 14f), strokeWidth = sw, cap = StrokeCap.Round)
+                    drawLine(tint, Offset(18.4f, 8.2f), Offset(18.4f, 15.8f), strokeWidth = sw, cap = StrokeCap.Round)
+                    drawLine(tint, Offset(20.8f, 10f), Offset(20.8f, 14f), strokeWidth = sw, cap = StrokeCap.Round)
+                }
+
+                TesbihGlyph.Reset -> {
+                    val radius = 6.9f
+                    drawArc(
+                        color = tint,
+                        startAngle = -35f,
+                        sweepAngle = -292f,
+                        useCenter = false,
+                        topLeft = Offset(12f - radius, 12f - radius),
+                        size = Size(radius * 2f, radius * 2f),
+                        style = stroke,
+                    )
+                    val a = Math.toRadians(-35.0)
+                    val px = 12f + (radius * cos(a)).toFloat()
+                    val py = 12f + (radius * sin(a)).toFloat()
+                    // tangent pointing in the arc's direction (counter-clockwise on screen)
+                    val mx = sin(a).toFloat()
+                    val my = -cos(a).toFloat()
+                    val nx = -my
+                    val ny = mx
+                    drawLine(
+                        tint,
+                        Offset(px, py),
+                        Offset(px - mx * 3.8f + nx * 2.1f, py - my * 3.8f + ny * 2.1f),
+                        strokeWidth = sw,
+                        cap = StrokeCap.Round,
+                    )
+                    drawLine(
+                        tint,
+                        Offset(px, py),
+                        Offset(px - mx * 3.8f - nx * 2.1f, py - my * 3.8f - ny * 2.1f),
+                        strokeWidth = sw,
+                        cap = StrokeCap.Round,
+                    )
+                }
+
+                TesbihGlyph.Plus -> {
+                    drawLine(tint, Offset(12f, 5f), Offset(12f, 19f), strokeWidth = sw, cap = StrokeCap.Round)
+                    drawLine(tint, Offset(5f, 12f), Offset(19f, 12f), strokeWidth = sw, cap = StrokeCap.Round)
+                }
+
+                TesbihGlyph.Close -> {
+                    drawLine(tint, Offset(6f, 6f), Offset(18f, 18f), strokeWidth = sw, cap = StrokeCap.Round)
+                    drawLine(tint, Offset(18f, 6f), Offset(6f, 18f), strokeWidth = sw, cap = StrokeCap.Round)
+                }
+
+                TesbihGlyph.Trash -> {
+                    drawLine(tint, Offset(4.5f, 7f), Offset(19.5f, 7f), strokeWidth = sw, cap = StrokeCap.Round)
+                    val handle = Path().apply {
+                        moveTo(9.2f, 7f)
+                        lineTo(9.6f, 4.6f)
+                        lineTo(14.4f, 4.6f)
+                        lineTo(14.8f, 7f)
+                    }
+                    drawPath(handle, tint, style = stroke)
+                    val body = Path().apply {
+                        moveTo(6.2f, 7f)
+                        lineTo(7.2f, 20f)
+                        lineTo(16.8f, 20f)
+                        lineTo(17.8f, 7f)
+                    }
+                    drawPath(body, tint, style = stroke)
+                    drawLine(tint, Offset(10f, 10.5f), Offset(10.4f, 16.5f), strokeWidth = sw, cap = StrokeCap.Round)
+                    drawLine(tint, Offset(14f, 10.5f), Offset(13.6f, 16.5f), strokeWidth = sw, cap = StrokeCap.Round)
+                }
+
+                TesbihGlyph.Check -> {
+                    val check = Path().apply {
+                        moveTo(5f, 12.5f)
+                        lineTo(9.8f, 17.2f)
+                        lineTo(19f, 7.4f)
+                    }
+                    drawPath(check, tint, style = stroke)
+                }
+
+                TesbihGlyph.ChevronRight -> {
+                    val chevron = Path().apply {
+                        moveTo(9f, 5.5f)
+                        lineTo(15.5f, 12f)
+                        lineTo(9f, 18.5f)
+                    }
+                    drawPath(chevron, tint, style = stroke)
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Left (or right in left-hand mode) control pane: 58% width, oversized high
+ * contrast Turkish typography, >= 48dp touch targets and one-handed controls.
+ */
+@Composable
+fun LeftControlPane(
+    state: TesbihUiState,
+    onOpenSettings: () -> Unit,
+    onOpenZikirPicker: () -> Unit,
+    onToggleSound: () -> Unit,
+    onToggleHaptics: () -> Unit,
+    onResetCounter: () -> Unit,
+    onUserInteraction: () -> Unit = {},
+    modifier: Modifier = Modifier,
+) {
+    val palette = TesbihTheme.palette
+    val reducedMotion = rememberReducedMotion()
+
+    Column(
+        modifier = modifier
+            .fillMaxHeight()
+            .statusBarsPadding()
+            .navigationBarsPadding()
+            .padding(horizontal = 16.dp)
+            .padding(top = 12.dp, bottom = 10.dp),
+    ) {
+        // Top: material + series chip -> settings sheet
+        MaterialSeriesChip(
+            material = state.material,
+            seriesLabel = state.seriesMode.label,
+            onClick = {
+                onUserInteraction()
+                onOpenSettings()
+            },
+            reducedMotion = reducedMotion,
+        )
+        Spacer(Modifier.height(8.dp))
+
+        // Middle: Arabic hat, zikir name, giant counter, target + 33-block markers
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth(),
+            verticalArrangement = Arrangement.Center,
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            val arabicText: String = state.activeZikir.arabic
+            if (state.showArabic && arabicText.isNotBlank()) {
+                Text(
+                    text = arabicText,
+                    style = TextStyle(
+                        fontSize = 27.sp,
+                        lineHeight = 40.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = palette.accent,
+                        textAlign = TextAlign.Center,
+                    ),
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 2.dp)
+                        .padding(bottom = 8.dp),
+                )
+            }
+
+            ZikirNameButton(
+                name = state.activeZikir.name,
+                onClick = {
+                    onUserInteraction()
+                    onOpenZikirPicker()
+                },
+                reducedMotion = reducedMotion,
+            )
+            Spacer(Modifier.height(6.dp))
+
+            CounterDisplay(counter = state.counter, reducedMotion = reducedMotion)
+            Spacer(Modifier.height(2.dp))
+
+            TargetAndMarkers(target = state.seriesMode.target, counter = state.counter)
+
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(26.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                if (state.completedRounds > 0) {
+                    Text(
+                        text = "${state.completedRounds}. tur",
+                        style = TextStyle(
+                            fontSize = 16.sp,
+                            lineHeight = 22.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = palette.accent,
+                            fontFeatureSettings = "tnum",
+                            textAlign = TextAlign.Center,
+                        ),
+                    )
+                }
+            }
+        }
+
+        Spacer(Modifier.height(8.dp))
+
+        // Bottom: thumb-zone controls (all >= 48dp)
+        ToggleControlRow(
+            label = "Ses",
+            stateLabel = if (state.soundEnabled) "Açık" else "Kapalı",
+            checked = state.soundEnabled,
+            glyph = if (state.soundEnabled) TesbihGlyph.SoundOn else TesbihGlyph.SoundOff,
+            onClick = {
+                onUserInteraction()
+                onToggleSound()
+            },
+            reducedMotion = reducedMotion,
+        )
+        Spacer(Modifier.height(8.dp))
+        ToggleControlRow(
+            label = "Titreşim",
+            stateLabel = if (state.hapticsEnabled) "Açık" else "Kapalı",
+            checked = state.hapticsEnabled,
+            glyph = TesbihGlyph.Vibration,
+            onClick = {
+                onUserInteraction()
+                onToggleHaptics()
+            },
+            reducedMotion = reducedMotion,
+        )
+        Spacer(Modifier.height(8.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            HoldToResetButton(
+                onReset = onResetCounter,
+                modifier = Modifier.weight(1f),
+                hapticsEnabled = state.hapticsEnabled,
+                onUserInteraction = onUserInteraction,
+            )
+            Spacer(Modifier.width(10.dp))
+            SettingsIconButton(
+                onClick = {
+                    onUserInteraction()
+                    onOpenSettings()
+                },
+                reducedMotion = reducedMotion,
+            )
+        }
+        Spacer(Modifier.height(6.dp))
+        Text(
+            text = "Sıfırla: 1 sn basılı tut",
+            style = TextStyle(
+                fontSize = 15.sp,
+                lineHeight = 20.sp,
+                fontWeight = FontWeight.Medium,
+                color = palette.textSecondary,
+                textAlign = TextAlign.Center,
+            ),
+            modifier = Modifier.fillMaxWidth(),
+        )
+    }
+}
+
+@Composable
+private fun rememberPressScale(
+    interactionSource: MutableInteractionSource,
+    reducedMotion: Boolean,
+): Float {
+    val pressed by interactionSource.collectIsPressedAsState()
+    val scale by animateFloatAsState(
+        targetValue = if (pressed && !reducedMotion) 0.97f else 1f,
+        animationSpec = tween(durationMillis = 120, easing = FastOutSlowInEasing),
+        label = "pressScale",
+    )
+    return scale
+}
+
+@Composable
+private fun MaterialSeriesChip(
+    material: BeadMaterial,
+    seriesLabel: String,
+    onClick: () -> Unit,
+    reducedMotion: Boolean,
+) {
+    val palette = TesbihTheme.palette
+    val source = remember { MutableInteractionSource() }
+    val scale = rememberPressScale(source, reducedMotion)
+    val shape = RoundedCornerShape(14.dp)
+    val measurer = rememberTextMeasurer()
+    val label = "${material.shortName} · $seriesLabel"
+
+    BoxWithConstraints(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(52.dp)
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+            }
+            .clip(shape)
+            .background(palette.surface)
+            .border(1.dp, palette.outlineStrong, shape)
+            .clickable(
+                interactionSource = source,
+                indication = LocalIndication.current,
+                role = Role.Button,
+                onClickLabel = "Ayarları aç",
+                onClick = onClick,
+            )
+            .padding(horizontal = 8.dp),
+        contentAlignment = Alignment.CenterStart,
+    ) {
+        val density = LocalDensity.current
+        // 16sp when the full "Malzeme · Seri" label fits, 15sp on narrow panes.
+        val textWidthPx = with(density) { (maxWidth - 15.dp - 7.dp).toPx() }.coerceAtLeast(1f)
+        val labelStyle = TextStyle(fontWeight = FontWeight.SemiBold)
+        val widthAt16 = measurer.measure(
+            text = label,
+            style = labelStyle.copy(fontSize = 16.sp),
+            maxLines = 1,
+            softWrap = false,
+        ).size.width
+        val labelSize = if (widthAt16 <= textWidthPx) 16.sp else 15.sp
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            TesbihBeadSwatch(material = material, modifier = Modifier.size(15.dp))
+            Spacer(Modifier.width(7.dp))
+            Text(
+                text = label,
+                style = labelStyle.copy(
+                    fontSize = labelSize,
+                    lineHeight = 22.sp,
+                    color = palette.textPrimary,
+                ),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
+
+@Composable
+private fun ZikirNameButton(
+    name: String,
+    onClick: () -> Unit,
+    reducedMotion: Boolean,
+) {
+    val palette = TesbihTheme.palette
+    val source = remember { MutableInteractionSource() }
+    val scale = rememberPressScale(source, reducedMotion)
+
+    BoxWithConstraints(
+        modifier = Modifier
+            .fillMaxWidth()
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+            }
+            .clip(RoundedCornerShape(12.dp))
+            .clickable(
+                interactionSource = source,
+                indication = LocalIndication.current,
+                role = Role.Button,
+                onClickLabel = "Zikir seç",
+                onClick = onClick,
+            )
+            .padding(vertical = 6.dp, horizontal = 2.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        val availableDp = maxWidth.value
+        val chars = name.length.coerceAtLeast(1)
+        val isLong = chars > 22
+        val fitSp = ((availableDp - 6f) / (chars * 0.60f)).coerceIn(17f, 32f)
+        val nameSizeSp = if (isLong) 18f else fitSp
+
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            Text(
+                text = name,
+                style = TextStyle(
+                    fontSize = nameSizeSp.sp,
+                    lineHeight = (nameSizeSp * 1.18f).sp,
+                    fontWeight = FontWeight.Bold,
+                    color = palette.textPrimary,
+                    textAlign = TextAlign.Center,
+                ),
+                maxLines = if (isLong) 2 else 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Spacer(Modifier.height(2.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    text = "Zikri değiştir",
+                    style = TextStyle(
+                        fontSize = 15.sp,
+                        lineHeight = 20.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = palette.textSecondary,
+                    ),
+                )
+                Spacer(Modifier.width(2.dp))
+                TesbihGlyphIcon(
+                    glyph = TesbihGlyph.ChevronRight,
+                    tint = palette.accent,
+                    modifier = Modifier.size(12.dp),
+                    strokeWidth = 2.dp,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun CounterDisplay(counter: Int, reducedMotion: Boolean) {
+    val palette = TesbihTheme.palette
+    val digits = counter.toString().length
+    val sizeSp = when {
+        digits <= 2 -> 88
+        digits == 3 -> 84
+        digits == 4 -> 68
+        else -> 56
+    }
+
+    val pulse = remember { Animatable(1f) }
+    var previous by remember { mutableStateOf(counter) }
+    LaunchedEffect(counter) {
+        if (counter != previous) {
+            previous = counter
+            if (!reducedMotion) {
+                pulse.snapTo(1.035f)
+                pulse.animateTo(
+                    targetValue = 1f,
+                    animationSpec = tween(durationMillis = 140, easing = FastOutSlowInEasing),
+                )
+            }
+        }
+    }
+
+    Text(
+        text = counter.toString(),
+        style = TextStyle(
+            fontSize = sizeSp.sp,
+            lineHeight = (sizeSp * 1.04f).sp,
+            fontWeight = FontWeight.Bold,
+            color = palette.textPrimary,
+            fontFeatureSettings = "tnum",
+            letterSpacing = (-1).sp,
+            textAlign = TextAlign.Center,
+        ),
+        maxLines = 1,
+        softWrap = false,
+        modifier = Modifier
+            .fillMaxWidth()
+            .graphicsLayer {
+                scaleX = pulse.value
+                scaleY = pulse.value
+            },
+    )
+}
+
+@Composable
+private fun TargetAndMarkers(target: Int?, counter: Int) {
+    val palette = TesbihTheme.palette
+    val activeTarget = target?.takeIf { it > 0 }
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.Center,
+    ) {
+        Text(
+            text = if (activeTarget != null) "/ $activeTarget" else "Serbest",
+            style = TextStyle(
+                fontSize = 20.sp,
+                lineHeight = 26.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = palette.textSecondary,
+                fontFeatureSettings = "tnum",
+            ),
+        )
+        if (activeTarget != null) {
+            Spacer(Modifier.width(12.dp))
+            SectionDiamonds(target = activeTarget, counter = counter)
+        }
+    }
+}
+
+@Composable
+private fun SectionDiamonds(target: Int, counter: Int) {
+    val palette = TesbihTheme.palette
+    val blocks = ((target + 32) / 33).coerceAtLeast(1)
+    val done = (counter / 33).coerceIn(0, blocks)
+
+    Canvas(
+        modifier = Modifier
+            .size(width = (blocks * 18).dp, height = 18.dp)
+            .semantics { contentDescription = "Bölüm göstergesi: $done / $blocks" },
+    ) {
+        val step = 18.dp.toPx()
+        val diamond = 10.5.dp.toPx()
+        val cy = size.height / 2f
+        val strokeW = 1.8.dp.toPx()
+        for (i in 0 until blocks) {
+            val cx = step * i + step / 2f
+            val path = Path().apply {
+                moveTo(cx, cy - diamond / 2f)
+                lineTo(cx + diamond / 2f, cy)
+                lineTo(cx, cy + diamond / 2f)
+                lineTo(cx - diamond / 2f, cy)
+                close()
+            }
+            if (i < done) {
+                drawPath(path, color = palette.accent)
+            } else {
+                drawPath(
+                    path,
+                    color = palette.textSecondary,
+                    style = Stroke(width = strokeW, join = StrokeJoin.Round),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ToggleControlRow(
+    label: String,
+    stateLabel: String,
+    checked: Boolean,
+    glyph: TesbihGlyph,
+    onClick: () -> Unit,
+    reducedMotion: Boolean,
+) {
+    val palette = TesbihTheme.palette
+    val source = remember { MutableInteractionSource() }
+    val scale = rememberPressScale(source, reducedMotion)
+    val shape = RoundedCornerShape(14.dp)
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(52.dp)
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+            }
+            .clip(shape)
+            .background(palette.surface)
+            .border(
+                width = if (checked) 1.5.dp else 1.dp,
+                color = if (checked) palette.accent else palette.outlineStrong,
+                shape = shape,
+            )
+            .toggleable(
+                value = checked,
+                interactionSource = source,
+                indication = LocalIndication.current,
+                role = Role.Switch,
+                onValueChange = { onClick() },
+            )
+            .semantics { stateDescription = stateLabel }
+            .padding(horizontal = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        TesbihGlyphIcon(
+            glyph = glyph,
+            tint = if (checked) palette.accent else palette.textSecondary,
+            modifier = Modifier.size(18.dp),
+            strokeWidth = 2.dp,
+        )
+        Spacer(Modifier.width(8.dp))
+        Text(
+            text = label,
+            style = TextStyle(
+                fontSize = 16.sp,
+                lineHeight = 22.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = palette.textPrimary,
+            ),
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+        )
+        Text(
+            text = stateLabel,
+            style = TextStyle(
+                fontSize = 15.sp,
+                lineHeight = 22.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = if (checked) palette.accent else palette.textSecondary,
+            ),
+            maxLines = 1,
+        )
+    }
+}
+
+@Composable
+private fun SettingsIconButton(
+    onClick: () -> Unit,
+    reducedMotion: Boolean,
+) {
+    val palette = TesbihTheme.palette
+    val source = remember { MutableInteractionSource() }
+    val scale = rememberPressScale(source, reducedMotion)
+    val shape = RoundedCornerShape(14.dp)
+
+    Box(
+        modifier = Modifier
+            .size(52.dp)
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+            }
+            .clip(shape)
+            .background(palette.surface)
+            .border(1.dp, palette.outlineStrong, shape)
+            .clickable(
+                interactionSource = source,
+                indication = LocalIndication.current,
+                role = Role.Button,
+                onClick = onClick,
+            )
+            .semantics { contentDescription = "Ayarlar" },
+        contentAlignment = Alignment.Center,
+    ) {
+        TesbihGlyphIcon(
+            glyph = TesbihGlyph.Settings,
+            tint = palette.textPrimary,
+            modifier = Modifier.size(22.dp),
+            strokeWidth = 1.9.dp,
+        )
+    }
+}

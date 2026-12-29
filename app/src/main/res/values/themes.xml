@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.Tesbik" parent="android:Theme.Material.NoActionBar">
+        <!-- Dark warm start window (#14100E) while Compose draws edge-to-edge content. -->
+        <item name="android:windowBackground">#14100E</item>
+        <item name="android:colorBackground">#14100E</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+        <item name="android:windowDrawsSystemBarBackgrounds">true</item>
+        <item name="android:windowLightStatusBar">false</item>
+        <item name="android:windowActionModeOverlay">true</item>
+        <item name="android:windowNoTitle">true</item>
+    </style>
+</resources>
