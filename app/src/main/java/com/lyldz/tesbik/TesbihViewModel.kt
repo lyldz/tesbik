@@ -192,16 +192,28 @@ class TesbihViewModel(application: Application) : AndroidViewModel(application) 
                 }
                 continue
             }
-            if (event.kind != PhysicsEventKind.COUNT_CHANGED || event.delta == 0) {
+            if (event.kind != PhysicsEventKind.COUNT_CHANGED) {
                 continue
             }
             ensureCurrentDay()
+            val delta = event.delta
             // Undo/negative events never pop a forward launch tag.
-            val materialAtCount = pendingLaunchMaterials.materialForDelta(
-                delta = event.delta,
-                fallback = _uiState.value.material,
-            )
-            val lifetimeDelta = if (event.delta > 0) event.delta else 0
+            val fallbackMaterial = _uiState.value.material
+            val materialAtCount = when {
+                delta > 0 -> pendingLaunchMaterials.materialForDelta(
+                    delta = delta,
+                    fallback = fallbackMaterial,
+                )
+                // A non-counted imame pass (99 mode) still had a forward
+                // launch tag queued; consume it so the next real bead does
+                // not inherit the wrong material across a theme switch.
+                delta == 0 && event.isRoundComplete -> {
+                    pendingLaunchMaterials.discardFirst()
+                    fallbackMaterial
+                }
+                else -> fallbackMaterial
+            }
+            val lifetimeDelta = if (delta > 0) delta else 0
             val generatedSeed = if (
                 lifetimeDelta > 0 && _uiState.value.wearCounters.seed(materialAtCount) == 0L
             ) {
@@ -213,10 +225,10 @@ class TesbihViewModel(application: Application) : AndroidViewModel(application) 
                 state.copy(
                     counter = event.newCounter.coerceAtLeast(0),
                     completedRounds = event.newCompletedRounds.coerceAtLeast(0),
-                    dailyTotal = (state.dailyTotal + event.delta).coerceAtLeast(0),
+                    dailyTotal = (state.dailyTotal + delta).coerceAtLeast(0),
                     wearCounters = state.wearCounters.withAcceptedCount(
                         material = materialAtCount,
-                        delta = event.delta,
+                        delta = delta,
                         seedCandidate = generatedSeed
                     )
                 )

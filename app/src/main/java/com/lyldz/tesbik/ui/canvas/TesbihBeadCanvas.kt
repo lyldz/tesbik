@@ -31,6 +31,7 @@ import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.unit.dp
 import androidx.compose.runtime.withFrameNanos
 import com.lyldz.tesbik.domain.BeadWearModel
+import com.lyldz.tesbik.domain.TesbihRoundModel
 import com.lyldz.tesbik.domain.WearMark
 import com.lyldz.tesbik.domain.WearMarkKind
 import com.lyldz.tesbik.physics.DurakStack
@@ -110,11 +111,16 @@ private const val MAX_WEAR_STYLE_ENTRIES = 8
 private data class StrandBead(
     val x: Float,
     val y: Float,
-    val seed: Int,
+    val number: Int,
+    val wearBeadId: Int,
     val kind: StrandItemKind = StrandItemKind.BEAD,
 )
 
 private enum class StrandItemKind { BEAD, IMAME }
+
+/** Real bead identity shared across 33/99/100 modes and serbest cycles. */
+private fun beadWearIdFor(number: Int): Int =
+    Math.floorMod(number - 1, TesbihRoundModel.MAX_BEADS)
 
 private data class MovingProbe(
     val number: Int,
@@ -270,6 +276,8 @@ private class WearStyle(
  * Mutable frame descriptor updated by the drawWithCache builder on stage or
  * transition changes; positions and count numbering are read in the draw phase.
  */
+private val EMPTY_STAGE_ARRAY = IntArray(0)
+
 private class WearFrame {
     var active: Boolean = false
     var profile: WearProfile? = null
@@ -278,11 +286,27 @@ private class WearFrame {
     var materialOrdinal: Int = 0
     var seed: Long = 0L
     var algorithmVersion: Int = 1
-    var currentStage: Int = 0
-    var previousStage: Int = 0
+    var currentStages: IntArray = EMPTY_STAGE_ARRAY
+    var previousStages: IntArray = EMPTY_STAGE_ARRAY
     var crossfade: Float = 1f
-    var currentNormalized: Float = 0f
-    var previousNormalized: Float = 0f
+
+    fun currentStageFor(beadId: Int): Int {
+        val stages = currentStages
+        val stage = if (beadId >= 0 && beadId < stages.size) stages[beadId] else 0
+        return stage.coerceIn(0, BeadWearModel.MAX_STAGE)
+    }
+
+    fun previousStageFor(beadId: Int): Int {
+        val stages = previousStages
+        val stage = if (beadId >= 0 && beadId < stages.size) stages[beadId] else 0
+        return stage.coerceIn(0, BeadWearModel.MAX_STAGE)
+    }
+}
+
+private fun fillPerBeadStages(lifetimeTotal: Long, seed: Long, out: IntArray) {
+    for (i in out.indices) {
+        out[i] = BeadWearModel.stageForBead(lifetimeTotal, seed, i)
+    }
 }
 
 /** Bounded deterministic cache: no Random/allocation on steady frames. */
@@ -330,7 +354,7 @@ fun TesbihBeadCanvas(
     onPhysicsEvents: (List<PhysicsEvent>) -> Unit,
     modifier: Modifier = Modifier,
     wearEnabled: Boolean = true,
-    wearStage: Int = 0,
+    wearLifetime: Long = 0L,
     wearSeed: Long = 0L,
     wearAlgorithmVersion: Int = BeadWearModel.WEAR_ALGORITHM_VERSION,
     lightFromRight: Boolean = true,
@@ -338,22 +362,26 @@ fun TesbihBeadCanvas(
     val currentOnEvents by rememberUpdatedState(onPhysicsEvents)
     val latestWearSeed = rememberUpdatedState(wearSeed)
     val latestWearAlgorithmVersion = rememberUpdatedState(wearAlgorithmVersion)
+    val latestWearEnabled = rememberUpdatedState(wearEnabled)
+    val latestWearLifetime = rememberUpdatedState(wearLifetime)
     val frameTick = remember { mutableLongStateOf(0L) }
     val reducedMotion = rememberReducedMotion()
     val wearProfile = remember(palette.material) { wearProfileFor(palette.material) }
     val wearRenderCache = remember { WearRenderCache() }
     val wearFrame = remember { WearFrame() }
-    val normalizedStage = if (wearEnabled) {
-        wearStage.coerceIn(0, BeadWearModel.MAX_STAGE)
-    } else {
-        0
+    val effectiveLifetime = if (wearEnabled) wearLifetime.coerceAtLeast(0L) else 0L
+    val currentStages = remember {
+        IntArray(TesbihRoundModel.MAX_BEADS).also { stages ->
+            fillPerBeadStages(effectiveLifetime, wearSeed, stages)
+        }
     }
-    val currentStageState = remember { mutableIntStateOf(normalizedStage) }
-    val previousStageState = remember { mutableIntStateOf(normalizedStage) }
+    val previousStages = remember { currentStages.copyOf() }
+    val stageGeneration = remember { mutableIntStateOf(0) }
     val transition = remember { Animatable(1f) }
     val lastMaterialState = remember { mutableStateOf(palette.material) }
     val lastSeedState = remember { mutableLongStateOf(wearSeed) }
     val lastWearEnabledState = remember { mutableStateOf(wearEnabled) }
+    val lastLifetimeState = remember { mutableLongStateOf(effectiveLifetime) }
 
     LaunchedEffect(physicsEngine) {
         var lastNanos = withFrameNanos { it }
@@ -371,35 +399,51 @@ fun TesbihBeadCanvas(
         }
     }
 
-    // Crossfade only when the stage threshold is crossed (150-250 ms) on the
-    // same material/seed with wear enabled. Material/seed/wearEnabled changes
-    // snap immediately so no previous material's wear can bleed through.
-    LaunchedEffect(palette.material, wearSeed, wearEnabled, normalizedStage) {
+    // Per-bead stages are recomputed only when the permanent lifetime count,
+    // seed, material or wear toggle changes. A crossing bead crossfades its
+    // own marks over <=200 ms; material/seed/toggle changes snap immediately
+    // so no previous material's wear can bleed through.
+    LaunchedEffect(palette.material, wearSeed, wearEnabled, effectiveLifetime) {
         val materialChanged = palette.material != lastMaterialState.value
         val seedChanged = wearSeed != lastSeedState.longValue
         val enabledChanged = wearEnabled != lastWearEnabledState.value
+        val lifetimeChanged = effectiveLifetime != lastLifetimeState.longValue
         lastMaterialState.value = palette.material
         lastSeedState.longValue = wearSeed
         lastWearEnabledState.value = wearEnabled
+        lastLifetimeState.longValue = effectiveLifetime
         if (materialChanged || seedChanged || enabledChanged) {
-            previousStageState.intValue = normalizedStage
-            currentStageState.intValue = normalizedStage
+            fillPerBeadStages(effectiveLifetime, wearSeed, currentStages)
+            currentStages.copyInto(previousStages)
             transition.snapTo(1f)
+            stageGeneration.intValue++
             return@LaunchedEffect
         }
-        if (normalizedStage == currentStageState.intValue) return@LaunchedEffect
-        previousStageState.intValue = currentStageState.intValue
-        currentStageState.intValue = normalizedStage
+        if (!lifetimeChanged) return@LaunchedEffect
+        currentStages.copyInto(previousStages)
+        var anyChanged = false
+        for (i in currentStages.indices) {
+            val next = BeadWearModel.stageForBead(effectiveLifetime, wearSeed, i)
+            if (next != currentStages[i]) anyChanged = true
+            currentStages[i] = next
+        }
+        if (!anyChanged) {
+            currentStages.copyInto(previousStages)
+            transition.snapTo(1f)
+            stageGeneration.intValue++
+            return@LaunchedEffect
+        }
+        stageGeneration.intValue++
         if (reducedMotion) {
             transition.snapTo(1f)
-            previousStageState.intValue = normalizedStage
+            currentStages.copyInto(previousStages)
         } else {
             transition.snapTo(0f)
             transition.animateTo(
                 targetValue = 1f,
                 animationSpec = tween(durationMillis = WEAR_TRANSITION_MS),
             )
-            previousStageState.intValue = normalizedStage
+            currentStages.copyInto(previousStages)
         }
     }
 
@@ -429,30 +473,23 @@ fun TesbihBeadCanvas(
                 // Draw-phase state read: schedules the next draw without recomposition.
                 @Suppress("UNUSED_VARIABLE")
                 val tick = frameTick.longValue
-                val currentStage = currentStageState.intValue
-                val previousStage = previousStageState.intValue
-                val crossfade = if (currentStage == previousStage) {
-                    1f
+                @Suppress("UNUSED_VARIABLE")
+                val generation = stageGeneration.intValue
+                val lifetime = if (latestWearEnabled.value) {
+                    latestWearLifetime.value.coerceAtLeast(0L)
                 } else {
-                    transition.value.coerceIn(0f, 1f)
+                    0L
                 }
                 wearFrame.r = r
                 wearFrame.profile = wearProfile
                 wearFrame.materialOrdinal = materialOrdinal
                 wearFrame.seed = latestWearSeed.value
                 wearFrame.algorithmVersion = latestWearAlgorithmVersion.value
-                wearFrame.currentStage = currentStage
-                wearFrame.previousStage = previousStage
-                wearFrame.crossfade = crossfade
-                wearFrame.currentNormalized = BeadWearModel.normalizedWearForStage(currentStage)
-                wearFrame.previousNormalized = BeadWearModel.normalizedWearForStage(previousStage)
-                if (currentStage > 0 || previousStage > 0) {
-                    wearFrame.style = style
-                    wearFrame.active = true
-                } else {
-                    wearFrame.style = null
-                    wearFrame.active = false
-                }
+                wearFrame.currentStages = currentStages
+                wearFrame.previousStages = previousStages
+                wearFrame.crossfade = transition.value.coerceIn(0f, 1f)
+                wearFrame.style = style
+                wearFrame.active = lifetime > 0L
                 drawStrand(
                     snapshot = physicsEngine.snapshot,
                     engine = physicsEngine,
@@ -812,7 +849,8 @@ private fun DrawScope.drawBeadWithWear(
     cy: Float,
     r: Float,
     palette: TesbihPalette,
-    beadId: Int,
+    bodySeed: Int,
+    wearBeadId: Int,
     frame: WearFrame,
     renderCache: WearRenderCache,
     depthShade: Float = 0f,
@@ -821,28 +859,42 @@ private fun DrawScope.drawBeadWithWear(
     val shade = depthShade.coerceIn(0f, 1f)
     val illumination = (1.10f - 0.45f * shade).coerceIn(0.80f, 1.10f)
     if (!frame.active) {
-        drawBeadBody(cx, cy, r, palette, beadId, 1f, illumination, lightSign)
+        drawBeadBody(cx, cy, r, palette, bodySeed, 1f, illumination, lightSign)
         drawDepthShade(cx, cy, r, shade)
         return
     }
     val profile = frame.profile
     if (profile == null) {
-        drawBeadBody(cx, cy, r, palette, beadId, 1f, illumination, lightSign)
+        drawBeadBody(cx, cy, r, palette, bodySeed, 1f, illumination, lightSign)
         drawDepthShade(cx, cy, r, shade)
         return
     }
-    val durability = BeadWearModel.beadDurability(frame.seed, beadId)
-    val currentEffective = if (frame.currentStage > 0) {
-        BeadWearModel.effectiveWear(frame.currentNormalized, durability)
+    // Each bead uses its own permanent stage, so beads on screen never share
+    // one global wear stage.
+    val currentStage = frame.currentStageFor(wearBeadId)
+    val previousStage = frame.previousStageFor(wearBeadId)
+    val durability = BeadWearModel.beadDurability(frame.seed, wearBeadId)
+    val currentNormalized = if (currentStage > 0) {
+        BeadWearModel.normalizedWearForStage(currentStage)
     } else {
         0f
     }
-    val previousEffective = if (frame.previousStage > 0) {
-        BeadWearModel.effectiveWear(frame.previousNormalized, durability)
+    val previousNormalized = if (previousStage > 0) {
+        BeadWearModel.normalizedWearForStage(previousStage)
     } else {
         0f
     }
-    val changingStage = frame.previousStage != frame.currentStage
+    val currentEffective = if (currentStage > 0) {
+        BeadWearModel.effectiveWear(currentNormalized, durability)
+    } else {
+        0f
+    }
+    val previousEffective = if (previousStage > 0) {
+        BeadWearModel.effectiveWear(previousNormalized, durability)
+    } else {
+        0f
+    }
+    val changingStage = previousStage != currentStage
     val displayEffective = if (changingStage) {
         previousEffective + (currentEffective - previousEffective) * frame.crossfade
     } else {
@@ -850,16 +902,16 @@ private fun DrawScope.drawBeadWithWear(
     }
     val glossFactor = (1f - profile.dullness * displayEffective * 0.95f)
         .coerceIn(0.05f, 1f)
-    drawBeadBody(cx, cy, r, palette, beadId, glossFactor, illumination, lightSign)
+    drawBeadBody(cx, cy, r, palette, bodySeed, glossFactor, illumination, lightSign)
 
-    if (frame.previousStage > 0 && changingStage && frame.crossfade < 1f) {
+    if (previousStage > 0 && changingStage && frame.crossfade < 1f) {
         drawBeadWear(
             cx = cx,
             cy = cy,
             r = r,
-            beadId = beadId,
-            stage = frame.previousStage,
-            normalizedWear = frame.previousNormalized,
+            beadId = wearBeadId,
+            stage = previousStage,
+            normalizedWear = previousNormalized,
             effectiveWear = previousEffective,
             overlayAlpha = 1f - frame.crossfade,
             frame = frame,
@@ -867,14 +919,14 @@ private fun DrawScope.drawBeadWithWear(
             lightSign = lightSign,
         )
     }
-    if (frame.currentStage > 0) {
+    if (currentStage > 0) {
         drawBeadWear(
             cx = cx,
             cy = cy,
             r = r,
-            beadId = beadId,
-            stage = frame.currentStage,
-            normalizedWear = frame.currentNormalized,
+            beadId = wearBeadId,
+            stage = currentStage,
+            normalizedWear = currentNormalized,
             effectiveWear = currentEffective,
             overlayAlpha = if (changingStage) frame.crossfade else 1f,
             frame = frame,
@@ -925,9 +977,15 @@ private fun DrawScope.drawStrand(
     val imameSeatExtraPx = d * IMAME_SEAT_EXTRA_RATIO
     fun hasDividerAfter(number: Int): Boolean = engine.shouldShowDividerAfter(number)
 
+    val roundCycle = TesbihRoundModel.strandCycleForTarget(target)
+    val hasImameSlot = TesbihRoundModel.hasImameSlot(target)
+
     // Extra clearance threaded between a bead/imame and its neighbour.
     fun seamExtraAfter(number: Int): Float = when {
-        target == 100 && (number == 99 || number == 100) -> imameSeatExtraPx
+        hasImameSlot && (
+            number == TesbihRoundModel.MAX_BEADS ||
+                number == TesbihRoundModel.IMAME_POSITION
+            ) -> imameSeatExtraPx
         hasDividerAfter(number) -> dividerSeatExtraPx
         else -> 0f
     }
@@ -936,14 +994,14 @@ private fun DrawScope.drawStrand(
     // Upper slot 0 (nearest the gap) is the next bead to be counted; lower
     // slot 0 is the most recently counted bead. Finite series wrap cyclically
     // so the visible column is always full; Serbest just counts on.
-    fun upperNumber(index: Int): Int = if (target != null) {
-        Math.floorMod(counter + index, target) + 1
+    fun upperNumber(index: Int): Int = if (roundCycle != null) {
+        Math.floorMod(counter + index, roundCycle) + 1
     } else {
         counter + 1 + index
     }
 
-    fun lowerNumber(index: Int): Int = if (target != null) {
-        Math.floorMod(counter - 1 - index, target) + 1
+    fun lowerNumber(index: Int): Int = if (roundCycle != null) {
+        Math.floorMod(counter - 1 - index, roundCycle) + 1
     } else {
         counter - index
     }
@@ -980,12 +1038,13 @@ private fun DrawScope.drawStrand(
         0
     } else if (dragDir > 0) {
         val pendingDown = snapshot.inFlightBeads.count { it.direction > 0 }
-        if (target != null) ((counter + pendingDown) % target) + 1
+        if (roundCycle != null) Math.floorMod(counter + pendingDown, roundCycle) + 1
         else counter + pendingDown + 1
     } else {
         val pendingUp = snapshot.inFlightBeads.count { it.direction < 0 }
         if (counter > 0) (counter - pendingUp).coerceAtLeast(1)
-        else ((target ?: 0) - pendingUp).coerceAtLeast(0)
+        else if (roundCycle != null) (roundCycle - pendingUp).coerceAtLeast(0)
+        else 0
     }
 
     // On the single hand-off frame where the engine has already spawned the
@@ -1111,7 +1170,7 @@ private fun DrawScope.drawStrand(
         val y = upperSlotY[i] + totalShift + slotRecoilPx
         if (y + cullMargin < 0f || y - cullMargin > h) continue
         val kind = if (engine.isImameBead(number)) StrandItemKind.IMAME else StrandItemKind.BEAD
-        items.add(StrandBead(cx, y, number, kind))
+        items.add(StrandBead(cx, y, number, beadWearIdFor(number), kind))
     }
     for (j in 0 until lowerCount) {
         val number = lowerNumber(j)
@@ -1120,7 +1179,7 @@ private fun DrawScope.drawStrand(
         val y = lowerSlotY[j] + totalShift + slotRecoilPx
         if (y + cullMargin < 0f || y - cullMargin > h) continue
         val kind = if (engine.isImameBead(number)) StrandItemKind.IMAME else StrandItemKind.BEAD
-        items.add(StrandBead(cx, y, number, kind))
+        items.add(StrandBead(cx, y, number, beadWearIdFor(number), kind))
     }
 
     // ---- collect moving items (engine in-flight + finger-held bead) ---------
@@ -1137,7 +1196,9 @@ private fun DrawScope.drawStrand(
         }
         val y = baseY + totalShift + b.direction * v * openGap
         val kind = if (engine.isImameBead(b.beadNumber)) StrandItemKind.IMAME else StrandItemKind.BEAD
-        movingItems.add(StrandBead(cx, y, b.beadNumber, kind))
+        movingItems.add(
+            StrandBead(cx, y, b.beadNumber, beadWearIdFor(b.beadNumber), kind)
+        )
     }
     if (showDragBead) {
         val baseY = if (dragDir > 0) {
@@ -1149,7 +1210,9 @@ private fun DrawScope.drawStrand(
         }
         val y = baseY + totalShift + dragSigned * openGap
         val kind = if (engine.isImameBead(dragNumber)) StrandItemKind.IMAME else StrandItemKind.BEAD
-        movingItems.add(StrandBead(cx, y, dragNumber, kind))
+        movingItems.add(
+            StrandBead(cx, y, dragNumber, beadWearIdFor(dragNumber), kind)
+        )
     }
 
     // ---- thread-hole poles exposed to the open gap --------------------------
@@ -1278,7 +1341,8 @@ private fun DrawScope.drawStrandItem(
             cy = item.y,
             r = r,
             palette = palette,
-            beadId = item.seed,
+            bodySeed = item.number,
+            wearBeadId = item.wearBeadId,
             frame = wearFrame,
             renderCache = wearRenderCache,
             depthShade = depthShade,

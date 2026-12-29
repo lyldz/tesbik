@@ -13,38 +13,159 @@ import kotlin.math.sqrt
 
 class BeadWearModelTest {
 
-    @Test
-    fun stageAndWearBoundariesMatchSpec() {
-        for (total in 0L..332L) {
-            assertEquals("lifetime $total must stay clean", 0, BeadWearModel.stageFor(total))
-            assertEquals(0f, BeadWearModel.normalizedWear(total), 0f)
-        }
-        assertEquals(0, BeadWearModel.stageFor(-1L))
-        assertEquals(0f, BeadWearModel.normalizedWear(-1L), 0f)
+    private val fiveMaterialSeeds = listOf(111L, 222L, 333L, 444L, 555L)
 
-        assertEquals(1, BeadWearModel.stageFor(333L))
+    private fun stagesAt(lifetimeTotal: Long, seed: Long): IntArray =
+        IntArray(99) { beadId ->
+            BeadWearModel.stageForBead(lifetimeTotal, seed, beadId)
+        }
+
+    @Test
+    fun zeroLifetimeKeepsAll99BeadsCleanForEveryMaterialSeed() {
+        for (seed in fiveMaterialSeeds) {
+            val stages = stagesAt(0L, seed)
+            assertTrue("all 99 beads clean at 0", stages.all { it == 0 })
+            for (beadId in 0 until 99) {
+                assertEquals(0f, BeadWearModel.normalizedWearForBead(0L, seed, beadId), 0f)
+            }
+        }
+        assertTrue("negative lifetime stays clean", stagesAt(-1L, 111L).all { it == 0 })
         assertEquals(0.5, BeadWearModel.stageCoefficient(1), 1e-9)
         assertEquals(0.5, BeadWearModel.cumulativeCoefficient(1), 1e-9)
-        assertEquals(0.5 / 58.5, BeadWearModel.normalizedWear(333L).toDouble(), 1e-6)
-        assertEquals(0.5f / 58.5f, BeadWearModel.normalizedWear(353L), 1e-6f)
-
-        assertEquals(1, BeadWearModel.stageFor(665L))
-        assertEquals(2, BeadWearModel.stageFor(666L))
+        assertEquals(0.5 / 58.5, BeadWearModel.normalizedWearForStage(1).toDouble(), 1e-6)
         assertEquals(0.6, BeadWearModel.stageCoefficient(2), 1e-9)
         assertEquals(1.1, BeadWearModel.cumulativeCoefficient(2), 1e-9)
-        assertEquals(1.1 / 58.5, BeadWearModel.normalizedWear(666L).toDouble(), 1e-6)
-
-        assertEquals(2, BeadWearModel.stageFor(998L))
-        assertEquals(3, BeadWearModel.stageFor(999L))
-        assertEquals(29, BeadWearModel.stageFor(9989L))
-        assertEquals(30, BeadWearModel.stageFor(9990L))
+        assertEquals(1.1 / 58.5, BeadWearModel.normalizedWearForStage(2).toDouble(), 1e-6)
         assertEquals(58.5, BeadWearModel.cumulativeCoefficient(30), 1e-9)
-        assertEquals(1.0f, BeadWearModel.normalizedWear(9990L), 0f)
-        assertEquals(30, BeadWearModel.stageFor(10000L))
-        assertEquals(1.0f, BeadWearModel.normalizedWear(10000L), 0f)
-        assertEquals(30, BeadWearModel.stageFor(25000L))
-        assertEquals(1.0f, BeadWearModel.normalizedWear(25000L), 0f)
-        assertEquals(30, BeadWearModel.stageFor(1_000_000L))
+        assertEquals(55.1 / 58.5, BeadWearModel.normalizedWearForStage(29).toDouble(), 1e-6)
+        assertEquals(1.0f, BeadWearModel.normalizedWearForStage(30), 0f)
+    }
+
+    @Test
+    fun firstMarksTrickleInFrom100WithoutMassJump() {
+        for (seed in fiveMaterialSeeds) {
+            for (beadId in 0 until 99) {
+                val threshold = BeadWearModel.firstMarkThreshold(seed, beadId)
+                assertTrue(
+                    "first mark threshold $threshold must sit in 100..1100",
+                    threshold in 100L..1100L
+                )
+                assertEquals(
+                    "first threshold must be deterministic",
+                    threshold,
+                    BeadWearModel.firstMarkThreshold(seed, beadId)
+                )
+            }
+            val at100 = stagesAt(100L, seed).count { it >= 1 }
+            val at150 = stagesAt(150L, seed).count { it >= 1 }
+            val at200 = stagesAt(200L, seed).count { it >= 1 }
+            assertTrue("count 100 should not mark the whole strand ($at100)", at100 < 20)
+            assertTrue("count 150 should have started marks ($at150)", at150 > 0)
+            assertTrue("count 150 should still be mostly clean ($at150)", at150 < 60)
+            assertTrue("count 200 should have some marks ($at200)", at200 > 0)
+            assertTrue("count 200 should not mark the whole strand ($at200)", at200 < 90)
+        }
+    }
+
+    @Test
+    fun at1000AtLeast90PercentOf99BeadsHaveFirstMarkAcrossAllMaterials() {
+        for (seed in fiveMaterialSeeds) {
+            val marked = stagesAt(1000L, seed).count { it >= 1 }
+            assertTrue(
+                "seed $seed: $marked/99 beads should show a first mark at 1000 (>=90%)",
+                marked >= 90
+            )
+        }
+    }
+
+    @Test
+    fun at1234EveryBeadHasStageAtLeastOne() {
+        for (seed in fiveMaterialSeeds) {
+            val stages = stagesAt(1234L, seed)
+            assertTrue(
+                "seed $seed: every bead must have >=1 mark at 1234, min=${stages.minOrNull()}",
+                stages.all { it >= 1 }
+            )
+        }
+    }
+
+    @Test
+    fun laterStageThresholdsLandAround2468AndCapAt30() {
+        for (seed in fiveMaterialSeeds) {
+            val at2468 = stagesAt(2468L, seed)
+            assertTrue(
+                "seed $seed: every bead should be stage >=2 at 2468, min=${at2468.minOrNull()}",
+                at2468.all { it >= 2 }
+            )
+            val at37020 = stagesAt(37020L, seed)
+            assertTrue(
+                "seed $seed: every bead should cap at stage 30 by 37020",
+                at37020.all { it == BeadWearModel.MAX_STAGE }
+            )
+            val atHuge = stagesAt(1_000_000L, seed)
+            assertTrue(
+                "stage can never exceed MAX_STAGE",
+                atHuge.all { it == BeadWearModel.MAX_STAGE }
+            )
+            for (beadId in 0 until 99) {
+                val thresholds = (1..BeadWearModel.MAX_STAGE).map { stage ->
+                    BeadWearModel.stageThreshold(seed, beadId, stage)
+                }
+                assertEquals(
+                    "stage 1 threshold must match the cubic formula",
+                    BeadWearModel.firstMarkThreshold(seed, beadId),
+                    thresholds.first()
+                )
+                for (i in 1 until thresholds.size) {
+                    assertTrue(
+                        "thresholds must strictly increase for bead $beadId: $thresholds",
+                        thresholds[i] > thresholds[i - 1]
+                    )
+                }
+                val stage2 = thresholds[1]
+                assertTrue(
+                    "stage 2 threshold $stage2 should sit near 2468 for bead $beadId",
+                    stage2 in 2068L..2468L
+                )
+                assertTrue(
+                    "stage 30 threshold ${thresholds.last()} must not exceed 37020",
+                    thresholds.last() <= 37020L
+                )
+            }
+        }
+    }
+
+    @Test
+    fun perBeadWearIsDeterministicAndFiveSeedsDiffer() {
+        val seedA = 424242L
+        assertTrue(
+            "same seed/bead/lifetime must be deterministic",
+            stagesAt(1234L, seedA).contentEquals(stagesAt(1234L, seedA))
+        )
+        val patterns = fiveMaterialSeeds.map { seed ->
+            (0 until 99).map { beadId ->
+                BeadWearModel.stageThreshold(seed, beadId, 1) to
+                    BeadWearModel.stageThreshold(seed, beadId, 2)
+            }
+        }
+        assertEquals(
+            "five seeds must produce five distinct wear patterns",
+            5,
+            patterns.toSet().size
+        )
+        val firstThresholds = fiveMaterialSeeds.map { seed ->
+            BeadWearModel.firstMarkThreshold(seed, 0)
+        }
+        assertEquals(
+            "seed must alter the first-mark timing",
+            5,
+            firstThresholds.toSet().size
+        )
+        // Beads within one strand also have different timing.
+        val perBead = (0 until 99).map { beadId ->
+            BeadWearModel.firstMarkThreshold(seedA, beadId)
+        }
+        assertTrue("beads must not share one first-mark threshold", perBead.toSet().size > 30)
     }
 
     @Test
@@ -67,7 +188,7 @@ class BeadWearModelTest {
         }
         assertEquals(BeadWearModel.MAX_COEFFICIENT_SUM, sum, 1e-9)
         assertEquals(58.5, BeadWearModel.MAX_COEFFICIENT_SUM, 0.0)
-        assertEquals(333, BeadWearModel.STAGE_STEP)
+        assertEquals(1234, BeadWearModel.STAGE_STEP)
         assertEquals(30, BeadWearModel.MAX_STAGE)
         assertEquals(1, BeadWearModel.WEAR_ALGORITHM_VERSION)
     }
@@ -95,9 +216,9 @@ class BeadWearModelTest {
 
     @Test
     fun effectiveWearAsymmetryAtIntermediateStagesAndConvergesAtStage30() {
-        val pEarly = BeadWearModel.normalizedWear(1 * 333L)
-        val pMid = BeadWearModel.normalizedWear(10 * 333L)
-        val pLate = BeadWearModel.normalizedWear(29 * 333L)
+        val pEarly = BeadWearModel.normalizedWearForStage(1)
+        val pMid = BeadWearModel.normalizedWearForStage(10)
+        val pLate = BeadWearModel.normalizedWearForStage(29)
         val lowDurability = BeadWearModel.MIN_DURABILITY
         val highDurability = BeadWearModel.MAX_DURABILITY
 
@@ -121,14 +242,14 @@ class BeadWearModelTest {
             assertEquals(
                 "bead $beadId must converge at stage 30",
                 1f,
-                BeadWearModel.effectiveWearFor(9990L, seed, beadId),
+                BeadWearModel.effectiveWearFor(37020L, seed, beadId),
                 0f
             )
             assertTrue(durability in 0.7f..1.3f)
         }
         assertEquals(
             1f,
-            BeadWearModel.effectiveWearFor(10_000L, seed, 7),
+            BeadWearModel.effectiveWearFor(37_020L, seed, 7),
             0f
         )
     }
@@ -137,7 +258,7 @@ class BeadWearModelTest {
     fun effectiveWearIsMonotonicAndAsymmetryVisibleInStageMarks() {
         val seed = 123456789L
         var previous = 0f
-        for (total in listOf(0L, 333L, 666L, 2331L, 6660L, 9990L, 10000L, 25000L)) {
+        for (total in listOf(0L, 100L, 333L, 1000L, 1234L, 2468L, 12340L, 37020L)) {
             val wear = BeadWearModel.effectiveWearFor(total, seed, 5)
             assertTrue("wear should not decrease at $total", wear >= previous - 1e-7f)
             previous = wear
@@ -537,7 +658,7 @@ class BeadWearModelTest {
         val seed = 777L
         for (beadId in 1..50) {
             val durability = BeadWearModel.beadDurability(seed, beadId)
-            val wear = BeadWearModel.effectiveWearFor(9990L, seed, beadId)
+            val wear = BeadWearModel.effectiveWearFor(37020L, seed, beadId)
             assertEquals(1f, wear, 0f)
             assertTrue("wear $wear", abs(wear - 1f) < 1e-7f)
             assertTrue(durability in BeadWearModel.MIN_DURABILITY..BeadWearModel.MAX_DURABILITY)
