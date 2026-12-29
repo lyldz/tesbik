@@ -1,0 +1,504 @@
+package com.lyldz.tesbik.physics
+
+import kotlin.math.abs
+import kotlin.math.ceil
+import kotlin.math.max
+import kotlin.math.min
+
+enum class PhysicsEventKind { COUNT_CHANGED, SNAPPED_BACK }
+
+data class PhysicsEvent(
+    val kind: PhysicsEventKind,
+    val delta: Int, // +1, -1 or 0
+    val isMilestone: Boolean, // 33, 66, 99 durak gecisi
+    val isRoundComplete: Boolean, // target tamamlandi (sifirlanip yeni tura gecildi)
+    val impactSpeedNormalized: Float, // 0f..1f
+    val newCounter: Int,
+    val newCompletedRounds: Int
+)
+
+data class InFlightBead(
+    val id: Long,
+    val direction: Int, // +1 asagi, -1 yukari
+    val progress: Float, // 0f -> 1f (yonu `direction` verir)
+    val velocity: Float, // gap/sn
+    val beadNumber: Int, // gorsel damar/ton deterministik indeksi
+    val hasDurakAfter: Boolean // 33/66/99 durak halkasini bu tane tasir mi?
+)
+
+data class PhysicsSnapshot(
+    val counter: Int,
+    val completedRounds: Int,
+    val dragProgress: Float, // -1f..1f (asagi +, yukari -)
+    val isDragging: Boolean,
+    val activeDirection: Int, // +1 asagi, -1 yukari, 0 yok
+    val inFlightBeads: List<InFlightBead>,
+    val upperRecoilDp: Float, // ust grup dikey sekme (dp, negatif yukari)
+    val lowerRecoilDp: Float, // alt grup dikey sekme (dp, pozitif asagi)
+    val target: Int?
+)
+
+/**
+ * Pure Kotlin physics for the tesbih string, beads, snap-back spring and
+ * collision recoil waves. No Android or platform imports are allowed here.
+ *
+ * Coordinates:
+ *  - dragProgress: -1f..1f, positive means pulling downward (+1 bead),
+ *    negative means pushing upward (-1 bead).
+ *  - In-flight beads travel from progress 0f to 1f, with `direction` giving
+ *    the sign of the movement. `velocity` is a positive speed in gap/second.
+ */
+class TesbihPhysicsEngine {
+
+    companion object {
+        const val SNAP_THRESHOLD = 0.35f
+        const val GAP_TO_DIAMETER_RATIO = 1.70f
+        const val MIN_FLING_VELOCITY = 2.2f
+        const val MAX_DT_SEC = 0.032f
+        const val DURAK_INTERVAL = 33
+        const val MIN_RECOIL_DP = 2f
+        const val MAX_RECOIL_DP = 6f
+
+        private const val MAX_DRAG = 1f
+        private const val ZERO_STATE_UPWARD_RESISTANCE = -0.18f
+        private const val FIXED_SUBSTEP_SEC = 0.004f
+        private const val MAX_SUBSTEPS = 8
+        private const val BASE_SPAWN_VELOCITY = 5.0f
+        private const val TAP_SPAWN_VELOCITY = 7.0f
+        private const val MIN_SPAWN_VELOCITY = MIN_FLING_VELOCITY
+        private const val MAX_SPAWN_VELOCITY = 24.0f
+        private const val MAX_IMPACT_VELOCITY = 12.0f
+        private const val BEAD_DIAMETER_PROGRESS = 1f / GAP_TO_DIAMETER_RATIO
+
+        private const val SNAP_SPRING_K = 260f
+        private const val SNAP_SPRING_C = 32f
+        private const val RECOIL_SPRING_K = 900f
+        private const val RECOIL_SPRING_C = 26f
+        private const val SETTLE_EPSILON = 0.0005f
+    }
+
+    private var counter: Int = 0
+    private var completedRounds: Int = 0
+    private var target: Int? = null
+
+    private var dragProgress: Float = 0f
+    private var isDragging: Boolean = false
+    private var activeDirection: Int = 0
+
+    // Spring that pulls an under-threshold release back to 0.
+    private var springActive: Boolean = false
+    private var snapVelocity: Float = 0f
+
+    // Damped recoil waves for the upper (negative dp = up) and lower stacks.
+    private var upperRecoilDp: Float = 0f
+    private var upperRecoilVelocity: Float = 0f
+    private var lowerRecoilDp: Float = 0f
+    private var lowerRecoilVelocity: Float = 0f
+
+    private var nextBeadId: Long = 1L
+    private val inFlight = ArrayList<FlyingBead>()
+    private val pendingEvents = ArrayList<PhysicsEvent>()
+
+    private class FlyingBead(
+        val id: Long,
+        val direction: Int,
+        var progress: Float,
+        var speed: Float,
+        val beadNumber: Int,
+        val hasDurakAfter: Boolean
+    )
+
+    fun configure(counter: Int, completedRounds: Int, target: Int?) {
+        this.counter = counter.coerceAtLeast(0)
+        this.completedRounds = completedRounds.coerceAtLeast(0)
+        this.target = target
+        clearMotion()
+    }
+
+    fun setCounter(counter: Int, completedRounds: Int) {
+        this.counter = counter.coerceAtLeast(0)
+        this.completedRounds = completedRounds.coerceAtLeast(0)
+        clearMotion()
+    }
+
+    fun setTarget(target: Int?) {
+        this.target = target
+    }
+
+    /**
+     * Tracks a drag gesture 1:1. When there is nothing above the thumb
+     * (counter == 0 and completedRounds == 0), an upward push only stretches
+     * against resistance up to -0.18f and never counts.
+     */
+    fun updateDrag(progressFraction: Float) {
+        if (!progressFraction.isFinite()) return
+        if (!isDragging) {
+            // A fresh drag cancels any in-progress snap-back.
+            springActive = false
+            snapVelocity = 0f
+            dragProgress = 0f
+        }
+        val raw = progressFraction.coerceIn(-MAX_DRAG, MAX_DRAG)
+        dragProgress = if (raw < 0f && isAtZeroBoundary()) {
+            max(raw, ZERO_STATE_UPWARD_RESISTANCE)
+        } else {
+            raw
+        }
+        isDragging = true
+        activeDirection = when {
+            dragProgress > SETTLE_EPSILON -> 1
+            dragProgress < -SETTLE_EPSILON -> -1
+            else -> 0
+        }
+    }
+
+    /**
+     * Ends the active drag. If the pull passed the snap threshold or the
+     * release velocity is a fling in the pull direction, a bead is queued and
+     * the drag state is released immediately so consecutive pulls never lock.
+     * Otherwise a spring returns the residual drag to zero and a SNAPPED_BACK
+     * event is delivered by the next [step] call.
+     */
+    fun onDragEnd(velocityGapPerSec: Float) {
+        val velocity = if (velocityGapPerSec.isFinite()) velocityGapPerSec else 0f
+        if (!isDragging && abs(dragProgress) <= SETTLE_EPSILON && abs(velocity) <= SETTLE_EPSILON) {
+            dragProgress = 0f
+            springActive = false
+            snapVelocity = 0f
+            return
+        }
+
+        val progress = dragProgress
+        val absProgress = abs(progress)
+        val progressDir = when {
+            progress > SETTLE_EPSILON -> 1
+            progress < -SETTLE_EPSILON -> -1
+            else -> 0
+        }
+        val velocityDir = when {
+            velocity > SETTLE_EPSILON -> 1
+            velocity < -SETTLE_EPSILON -> -1
+            else -> 0
+        }
+        val pullDir = if (progressDir != 0) progressDir else velocityDir
+
+        val upwardBlocked = pullDir < 0 && isAtZeroBoundary()
+        val thresholdReached = absProgress >= SNAP_THRESHOLD
+        val flingInPullDirection =
+            pullDir != 0 && velocityDir == pullDir && abs(velocity) >= MIN_FLING_VELOCITY
+        val shouldSpawn = !upwardBlocked && pullDir != 0 && (thresholdReached || flingInPullDirection)
+
+        // Release the active drag immediately so the next gesture can start.
+        isDragging = false
+        activeDirection = 0
+        springActive = false
+        snapVelocity = 0f
+
+        if (shouldSpawn) {
+            val speed = if (velocityDir == pullDir) {
+                max(abs(velocity), BASE_SPAWN_VELOCITY)
+            } else {
+                BASE_SPAWN_VELOCITY
+            }
+            spawnBead(direction = pullDir, speed = speed.coerceIn(MIN_SPAWN_VELOCITY, MAX_SPAWN_VELOCITY))
+            dragProgress = 0f
+        } else {
+            dragProgress = progress
+            if (absProgress > SETTLE_EPSILON) {
+                springActive = true
+                snapVelocity = velocity.coerceIn(-8f, 8f) * 0.25f
+            } else {
+                dragProgress = 0f
+                snapVelocity = 0f
+            }
+            if (absProgress > SETTLE_EPSILON || abs(velocity) > SETTLE_EPSILON) {
+                pendingEvents.add(
+                    PhysicsEvent(
+                        kind = PhysicsEventKind.SNAPPED_BACK,
+                        delta = 0,
+                        isMilestone = false,
+                        isRoundComplete = false,
+                        impactSpeedNormalized = 0f,
+                        newCounter = counter,
+                        newCompletedRounds = completedRounds
+                    )
+                )
+            }
+        }
+    }
+
+    /** Queues one +1 bead immediately (tap-to-advance). */
+    fun triggerTapAdvance() {
+        spawnBead(direction = 1, speed = TAP_SPAWN_VELOCITY)
+    }
+
+    /**
+     * Advances the simulation by [dtSec] (clamped to [0, MAX_DT_SEC]) using
+     * small fixed sub-steps of semi-implicit Euler integration and returns all
+     * events generated since the previous step.
+     */
+    fun step(dtSec: Float): List<PhysicsEvent> {
+        val events = ArrayList<PhysicsEvent>(pendingEvents.size + 2)
+        if (pendingEvents.isNotEmpty()) {
+            events.addAll(pendingEvents)
+            pendingEvents.clear()
+        }
+        val dt = if (dtSec.isFinite()) dtSec.coerceIn(0f, MAX_DT_SEC) else 0f
+        if (dt <= 0f) return events
+
+        val substeps = ceil(dt / FIXED_SUBSTEP_SEC).toInt().coerceIn(1, MAX_SUBSTEPS)
+        val subDt = dt / substeps
+        var i = 0
+        while (i < substeps) {
+            stepSub(subDt, events)
+            i++
+        }
+        return events
+    }
+
+    fun shouldShowDurakAfter(beadNumber: Int): Boolean {
+        return target != null && beadNumber > 0 && beadNumber % DURAK_INTERVAL == 0
+    }
+
+    val snapshot: PhysicsSnapshot
+        get() = PhysicsSnapshot(
+            counter = counter,
+            completedRounds = completedRounds,
+            dragProgress = dragProgress,
+            isDragging = isDragging,
+            activeDirection = activeDirection,
+            inFlightBeads = inFlight.map { bead ->
+                InFlightBead(
+                    id = bead.id,
+                    direction = bead.direction,
+                    progress = bead.progress.coerceIn(0f, 1f),
+                    velocity = bead.speed,
+                    beadNumber = bead.beadNumber,
+                    hasDurakAfter = bead.hasDurakAfter
+                )
+            },
+            upperRecoilDp = upperRecoilDp,
+            lowerRecoilDp = lowerRecoilDp,
+            target = target
+        )
+
+    private fun clearMotion() {
+        inFlight.clear()
+        pendingEvents.clear()
+        dragProgress = 0f
+        isDragging = false
+        activeDirection = 0
+        springActive = false
+        snapVelocity = 0f
+        upperRecoilDp = 0f
+        upperRecoilVelocity = 0f
+        lowerRecoilDp = 0f
+        lowerRecoilVelocity = 0f
+    }
+
+    private fun isAtZeroBoundary(): Boolean = counter <= 0 && completedRounds <= 0
+
+    private fun spawnBead(direction: Int, speed: Float) {
+        val beadNumber = computeBeadNumber(direction)
+        inFlight.add(
+            FlyingBead(
+                id = nextBeadId++,
+                direction = direction,
+                progress = 0f,
+                speed = speed.coerceIn(MIN_SPAWN_VELOCITY, MAX_SPAWN_VELOCITY),
+                beadNumber = beadNumber,
+                hasDurakAfter = shouldShowDurakAfter(beadNumber)
+            )
+        )
+    }
+
+    private fun computeBeadNumber(direction: Int): Int {
+        return if (direction >= 0) {
+            val pendingDown = inFlight.count { it.direction > 0 }
+            val currentTarget = target
+            if (currentTarget != null && currentTarget > 0) {
+                ((counter + pendingDown) % currentTarget) + 1
+            } else {
+                counter + pendingDown + 1
+            }
+        } else {
+            val pendingUp = inFlight.count { it.direction < 0 }
+            if (counter > 0) {
+                (counter - pendingUp).coerceAtLeast(1)
+            } else {
+                ((target ?: 0) - pendingUp).coerceAtLeast(0)
+            }
+        }
+    }
+
+    private fun stepSub(subDt: Float, events: MutableList<PhysicsEvent>) {
+        // 1) Snap-back spring for an under-threshold release.
+        if (!isDragging && springActive) {
+            snapVelocity += (-SNAP_SPRING_K * dragProgress - SNAP_SPRING_C * snapVelocity) * subDt
+            dragProgress += snapVelocity * subDt
+            if (abs(dragProgress) <= 0.0008f && abs(snapVelocity) <= 0.01f) {
+                dragProgress = 0f
+                snapVelocity = 0f
+                springActive = false
+            }
+        } else if (!isDragging && !springActive) {
+            dragProgress = 0f
+        }
+
+        // 2) Damped recoil waves, semi-implicit Euler.
+        if (upperRecoilDp != 0f || upperRecoilVelocity != 0f) {
+            upperRecoilVelocity +=
+                (-RECOIL_SPRING_K * upperRecoilDp - RECOIL_SPRING_C * upperRecoilVelocity) * subDt
+            upperRecoilDp += upperRecoilVelocity * subDt
+            if (abs(upperRecoilDp) < 0.01f && abs(upperRecoilVelocity) < 0.05f) {
+                upperRecoilDp = 0f
+                upperRecoilVelocity = 0f
+            }
+        }
+        if (lowerRecoilDp != 0f || lowerRecoilVelocity != 0f) {
+            lowerRecoilVelocity +=
+                (-RECOIL_SPRING_K * lowerRecoilDp - RECOIL_SPRING_C * lowerRecoilVelocity) * subDt
+            lowerRecoilDp += lowerRecoilVelocity * subDt
+            if (abs(lowerRecoilDp) < 0.01f && abs(lowerRecoilVelocity) < 0.05f) {
+                lowerRecoilDp = 0f
+                lowerRecoilVelocity = 0f
+            }
+        }
+
+        // 3) In-flight beads travel from 0 to 1 along their direction.
+        if (inFlight.isEmpty()) return
+        var i = 0
+        while (i < inFlight.size) {
+            val bead = inFlight[i]
+            bead.progress += bead.speed * subDt
+            i++
+        }
+
+        // 4) Queue spacing: same-direction beads never overlap (bead diameter
+        //    in progress units is 1 / GAP_TO_DIAMETER_RATIO).
+        i = 0
+        while (i < inFlight.size) {
+            val bead = inFlight[i]
+            var leaderIndex = i - 1
+            while (leaderIndex >= 0 && inFlight[leaderIndex].direction != bead.direction) {
+                leaderIndex--
+            }
+            if (leaderIndex >= 0) {
+                val leader = inFlight[leaderIndex]
+                val maxProgress = (leader.progress - BEAD_DIAMETER_PROGRESS).coerceAtLeast(0f)
+                if (bead.progress > maxProgress) bead.progress = maxProgress
+            }
+            i++
+        }
+
+        // 5) Collisions at progress >= 1, processed oldest first so events keep
+        //    the visual queue order.
+        var index = 0
+        while (index < inFlight.size) {
+            val bead = inFlight[index]
+            if (bead.progress >= 1f) {
+                inFlight.removeAt(index)
+                handleCollision(bead, events)
+            } else {
+                index++
+            }
+        }
+    }
+
+    private fun handleCollision(bead: FlyingBead, events: MutableList<PhysicsEvent>) {
+        val impact = impactSpeedNormalized(bead.speed)
+        val amplitude = MIN_RECOIL_DP + (MAX_RECOIL_DP - MIN_RECOIL_DP) * impact
+        if (bead.direction > 0) {
+            lowerRecoilDp = amplitude
+            lowerRecoilVelocity = 0f
+        } else {
+            upperRecoilDp = -amplitude
+            upperRecoilVelocity = 0f
+        }
+
+        if (bead.direction > 0) {
+            val next = counter + 1
+            val currentTarget = target
+            if (currentTarget != null && next >= currentTarget) {
+                counter = 0
+                completedRounds += 1
+                events.add(
+                    PhysicsEvent(
+                        kind = PhysicsEventKind.COUNT_CHANGED,
+                        delta = 1,
+                        isMilestone = true,
+                        isRoundComplete = true,
+                        impactSpeedNormalized = impact,
+                        newCounter = counter,
+                        newCompletedRounds = completedRounds
+                    )
+                )
+            } else {
+                counter = next
+                val milestone = currentTarget != null &&
+                    counter > 0 &&
+                    counter % DURAK_INTERVAL == 0
+                events.add(
+                    PhysicsEvent(
+                        kind = PhysicsEventKind.COUNT_CHANGED,
+                        delta = 1,
+                        isMilestone = milestone,
+                        isRoundComplete = false,
+                        impactSpeedNormalized = impact,
+                        newCounter = counter,
+                        newCompletedRounds = completedRounds
+                    )
+                )
+            }
+        } else {
+            val currentTarget = target
+            if (counter > 0) {
+                counter -= 1
+                events.add(
+                    PhysicsEvent(
+                        kind = PhysicsEventKind.COUNT_CHANGED,
+                        delta = -1,
+                        isMilestone = false,
+                        isRoundComplete = false,
+                        impactSpeedNormalized = impact,
+                        newCounter = counter,
+                        newCompletedRounds = completedRounds
+                    )
+                )
+            } else if (completedRounds > 0 && currentTarget != null) {
+                completedRounds -= 1
+                counter = (currentTarget - 1).coerceAtLeast(0)
+                events.add(
+                    PhysicsEvent(
+                        kind = PhysicsEventKind.COUNT_CHANGED,
+                        delta = -1,
+                        isMilestone = false,
+                        isRoundComplete = false,
+                        impactSpeedNormalized = impact,
+                        newCounter = counter,
+                        newCompletedRounds = completedRounds
+                    )
+                )
+            } else {
+                // State changed while the bead was flying; never go negative.
+                events.add(
+                    PhysicsEvent(
+                        kind = PhysicsEventKind.SNAPPED_BACK,
+                        delta = 0,
+                        isMilestone = false,
+                        isRoundComplete = false,
+                        impactSpeedNormalized = impact,
+                        newCounter = counter,
+                        newCompletedRounds = completedRounds
+                    )
+                )
+            }
+        }
+    }
+
+    private fun impactSpeedNormalized(speed: Float): Float {
+        val span = MAX_IMPACT_VELOCITY - MIN_FLING_VELOCITY
+        if (span <= 0f) return 0f
+        return ((speed - MIN_FLING_VELOCITY) / span).coerceIn(0f, 1f)
+    }
+}

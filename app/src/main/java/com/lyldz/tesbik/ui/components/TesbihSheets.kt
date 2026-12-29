@@ -1,0 +1,957 @@
+package com.lyldz.tesbik.ui.components
+
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.LocalIndication
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
+import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
+import androidx.compose.material3.Text
+import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusDirection
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.lyldz.tesbik.data.BeadMaterial
+import com.lyldz.tesbik.data.SeriesMode
+import com.lyldz.tesbik.data.ZikirItem
+import com.lyldz.tesbik.ui.theme.TesbihBeadSwatch
+import com.lyldz.tesbik.ui.theme.TesbihMaterialOrder
+import com.lyldz.tesbik.ui.theme.TesbihTheme
+import com.lyldz.tesbik.ui.theme.rememberReducedMotion
+import kotlinx.coroutines.launch
+
+// ---------------------------------------------------------------------------
+// Shared sheet chrome
+// ---------------------------------------------------------------------------
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun TesbihSheetContainer(
+    onDismissRequest: () -> Unit,
+    content: @Composable (closeSheet: () -> Unit) -> Unit,
+) {
+    val palette = TesbihTheme.palette
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val scope = rememberCoroutineScope()
+    val closeSheet: () -> Unit = {
+        scope.launch { sheetState.hide() }.invokeOnCompletion {
+            if (!sheetState.isVisible) onDismissRequest()
+        }
+    }
+
+    ModalBottomSheet(
+        onDismissRequest = onDismissRequest,
+        sheetState = sheetState,
+        containerColor = palette.surface,
+        contentColor = palette.textPrimary,
+        tonalElevation = 0.dp,
+        scrimColor = palette.scrim.copy(alpha = 0.72f),
+        shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
+        dragHandle = {
+            Box(
+                modifier = Modifier
+                    .padding(top = 10.dp, bottom = 8.dp)
+                    .width(44.dp)
+                    .height(4.dp)
+                    .clip(RoundedCornerShape(2.dp))
+                    .background(palette.outlineStrong),
+            )
+        },
+    ) {
+        content(closeSheet)
+    }
+}
+
+@Composable
+private fun SheetHeader(
+    title: String,
+    onClose: () -> Unit,
+) {
+    val palette = TesbihTheme.palette
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = title,
+            style = TextStyle(
+                fontSize = 24.sp,
+                lineHeight = 30.sp,
+                fontWeight = FontWeight.Bold,
+                color = palette.textPrimary,
+            ),
+            modifier = Modifier.weight(1f),
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+        )
+        Spacer(Modifier.width(8.dp))
+        SheetIconButton(
+            glyph = TesbihGlyph.Close,
+            description = "Kapat",
+            onClick = onClose,
+        )
+    }
+}
+
+@Composable
+private fun SectionLabel(text: String) {
+    val palette = TesbihTheme.palette
+    Text(
+        text = text,
+        style = TextStyle(
+            fontSize = 15.sp,
+            lineHeight = 20.sp,
+            fontWeight = FontWeight.SemiBold,
+            color = palette.textSecondary,
+        ),
+    )
+}
+
+@Composable
+private fun rememberPressScale(
+    interactionSource: MutableInteractionSource,
+    reducedMotion: Boolean,
+): Float {
+    val pressed by interactionSource.collectIsPressedAsState()
+    val scale by animateFloatAsState(
+        targetValue = if (pressed && !reducedMotion) 0.97f else 1f,
+        animationSpec = tween(durationMillis = 120, easing = FastOutSlowInEasing),
+        label = "sheetPressScale",
+    )
+    return scale
+}
+
+@Composable
+private fun PrimaryActionButton(
+    text: String,
+    glyph: TesbihGlyph?,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val palette = TesbihTheme.palette
+    val reducedMotion = rememberReducedMotion()
+    val source = remember { MutableInteractionSource() }
+    val scale = rememberPressScale(source, reducedMotion)
+    val shape = RoundedCornerShape(14.dp)
+
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .height(52.dp)
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+            }
+            .clip(shape)
+            .background(palette.accent)
+            .clickable(
+                interactionSource = source,
+                indication = LocalIndication.current,
+                role = Role.Button,
+                onClick = onClick,
+            )
+            .padding(horizontal = 16.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.Center,
+    ) {
+        if (glyph != null) {
+            TesbihGlyphIcon(
+                glyph = glyph,
+                tint = palette.onAccent,
+                modifier = Modifier.size(18.dp),
+                strokeWidth = 2.2.dp,
+            )
+            Spacer(Modifier.width(8.dp))
+        }
+        Text(
+            text = text,
+            style = TextStyle(
+                fontSize = 17.sp,
+                lineHeight = 22.sp,
+                fontWeight = FontWeight.Bold,
+                color = palette.onAccent,
+            ),
+            maxLines = 1,
+        )
+    }
+}
+
+@Composable
+private fun SecondaryTextButton(
+    text: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val palette = TesbihTheme.palette
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .heightIn(min = 48.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .clickable(role = Role.Button, onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = text,
+            style = TextStyle(
+                fontSize = 16.sp,
+                lineHeight = 22.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = palette.textSecondary,
+            ),
+        )
+    }
+}
+
+@Composable
+private fun SheetIconButton(
+    glyph: TesbihGlyph,
+    description: String,
+    onClick: () -> Unit,
+    tint: Color? = null,
+) {
+    val palette = TesbihTheme.palette
+    Box(
+        modifier = Modifier
+            .size(48.dp)
+            .clip(CircleShape)
+            .background(palette.surfaceRaised)
+            .clickable(role = Role.Button, onClick = onClick)
+            .semantics { contentDescription = description },
+        contentAlignment = Alignment.Center,
+    ) {
+        TesbihGlyphIcon(
+            glyph = glyph,
+            tint = tint ?: palette.textPrimary,
+            modifier = Modifier.size(19.dp),
+            strokeWidth = 2.1.dp,
+        )
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Zikir picker sheet
+// ---------------------------------------------------------------------------
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun TesbihZikirSheet(
+    zikirs: List<ZikirItem>,
+    activeZikir: ZikirItem,
+    onSelectZikir: (ZikirItem) -> Unit,
+    onAddCustomZikir: (name: String, arabic: String, target: Int?) -> Unit,
+    onDeleteCustomZikir: (ZikirItem) -> Unit,
+    onDismissRequest: () -> Unit,
+) {
+    val palette = TesbihTheme.palette
+    var adding by rememberSaveable { mutableStateOf(false) }
+    var name by rememberSaveable { mutableStateOf("") }
+    var arabic by rememberSaveable { mutableStateOf("") }
+    var targetText by rememberSaveable { mutableStateOf("") }
+    var errorText by rememberSaveable { mutableStateOf<String?>(null) }
+    var scrollToNew by remember { mutableStateOf(false) }
+    val listState = rememberLazyListState()
+
+    LaunchedEffect(adding, zikirs.size, scrollToNew) {
+        if (!adding && scrollToNew && zikirs.isNotEmpty()) {
+            listState.scrollToItem(zikirs.lastIndex)
+            scrollToNew = false
+        }
+    }
+
+    TesbihSheetContainer(onDismissRequest = onDismissRequest) { closeSheet ->
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp)
+                .padding(bottom = 24.dp),
+        ) {
+            if (!adding) {
+                SheetHeader(title = "Zikri Seç", onClose = closeSheet)
+                Spacer(Modifier.height(10.dp))
+                LazyColumn(
+                    state = listState,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 360.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    items(items = zikirs, key = { it.id }) { zikir ->
+                        ZikirRow(
+                            zikir = zikir,
+                            selected = zikir.id == activeZikir.id,
+                            onSelect = {
+                                onSelectZikir(zikir)
+                                closeSheet()
+                            },
+                            onDelete = if (zikir.isCustom) {
+                                { onDeleteCustomZikir(zikir) }
+                            } else {
+                                null
+                            },
+                        )
+                    }
+                }
+                Spacer(Modifier.height(14.dp))
+                PrimaryActionButton(
+                    text = "Yeni Zikir Ekle",
+                    glyph = TesbihGlyph.Plus,
+                    onClick = {
+                        adding = true
+                        errorText = null
+                    },
+                )
+            } else {
+                SheetHeader(
+                    title = "Yeni Zikir Ekle",
+                    onClose = {
+                        adding = false
+                        errorText = null
+                    },
+                )
+                Spacer(Modifier.height(12.dp))
+
+                val nameInvalid = errorText != null && name.isBlank()
+                TesbihTextField(
+                    value = name,
+                    onValueChange = { input ->
+                        name = input.take(40)
+                        errorText = null
+                    },
+                    label = "Zikir Adı",
+                    placeholder = "Örn. Sübhanallah",
+                    isError = nameInvalid,
+                    imeAction = ImeAction.Next,
+                )
+                Spacer(Modifier.height(12.dp))
+                TesbihTextField(
+                    value = arabic,
+                    onValueChange = { input -> arabic = input.take(80) },
+                    label = "Arapça Yazılışı (isteğe bağlı)",
+                    placeholder = "Örn. سُبْحَانَ اللَّهِ",
+                    imeAction = ImeAction.Next,
+                )
+                Spacer(Modifier.height(12.dp))
+                val targetInvalid = errorText != null && targetText.isNotBlank()
+                TesbihTextField(
+                    value = targetText,
+                    onValueChange = { input ->
+                        targetText = input.filter { it.isDigit() }.take(4)
+                        errorText = null
+                    },
+                    label = "Hedef Sayı (isteğe bağlı)",
+                    placeholder = "Boş = Serbest",
+                    isError = targetInvalid,
+                    keyboardType = KeyboardType.Number,
+                    imeAction = ImeAction.Done,
+                )
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    text = "Boş bırakılırsa Serbest mod uygulanır.",
+                    style = TextStyle(
+                        fontSize = 15.sp,
+                        lineHeight = 20.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = palette.textSecondary,
+                    ),
+                )
+                val error = errorText
+                if (error != null) {
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        text = error,
+                        style = TextStyle(
+                            fontSize = 15.sp,
+                            lineHeight = 20.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = palette.danger,
+                        ),
+                    )
+                }
+                Spacer(Modifier.height(14.dp))
+                PrimaryActionButton(
+                    text = "Zikri Ekle",
+                    glyph = TesbihGlyph.Check,
+                    onClick = {
+                        val trimmedName = name.trim()
+                        val rawTarget = targetText.trim()
+                        val parsedTarget = if (rawTarget.isEmpty()) null else rawTarget.toIntOrNull()
+                        when {
+                            trimmedName.isEmpty() -> {
+                                errorText = "Zikir adı boş olamaz."
+                            }
+
+                            rawTarget.isNotEmpty() && (parsedTarget == null || parsedTarget !in 1..9999) -> {
+                                errorText = "Hedef sayı 1 ile 9999 arasında olmalı."
+                            }
+
+                            else -> {
+                                onAddCustomZikir(trimmedName, arabic.trim(), parsedTarget)
+                                name = ""
+                                arabic = ""
+                                targetText = ""
+                                errorText = null
+                                adding = false
+                                scrollToNew = true
+                            }
+                        }
+                    },
+                )
+                Spacer(Modifier.height(4.dp))
+                SecondaryTextButton(
+                    text = "Vazgeç",
+                    onClick = {
+                        adding = false
+                        errorText = null
+                    },
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ZikirRow(
+    zikir: ZikirItem,
+    selected: Boolean,
+    onSelect: () -> Unit,
+    onDelete: (() -> Unit)?,
+) {
+    val palette = TesbihTheme.palette
+    val shape = RoundedCornerShape(14.dp)
+    val meta = buildString {
+        if (zikir.isCustom) {
+            append("Özel · ")
+        }
+        val target = zikir.defaultTarget
+        if (target != null) append("Hedef $target") else append("Serbest")
+    }
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 62.dp)
+            .clip(shape)
+            .background(if (selected) palette.surfaceRaised else palette.surface)
+            .border(
+                width = if (selected) 1.5.dp else 1.dp,
+                color = if (selected) palette.accent else palette.outlineStrong,
+                shape = shape,
+            )
+            .selectable(
+                selected = selected,
+                role = Role.RadioButton,
+                onClick = onSelect,
+            )
+            .padding(start = 16.dp, end = if (onDelete != null) 2.dp else 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .padding(vertical = 10.dp),
+        ) {
+            Text(
+                text = zikir.name,
+                style = TextStyle(
+                    fontSize = 18.sp,
+                    lineHeight = 24.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = palette.textPrimary,
+                ),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Spacer(Modifier.height(2.dp))
+            Text(
+                text = meta,
+                style = TextStyle(
+                    fontSize = 15.sp,
+                    lineHeight = 20.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = palette.textSecondary,
+                ),
+                maxLines = 1,
+            )
+        }
+        if (selected) {
+            Spacer(Modifier.width(6.dp))
+            TesbihGlyphIcon(
+                glyph = TesbihGlyph.Check,
+                tint = palette.accent,
+                modifier = Modifier.size(18.dp),
+                strokeWidth = 2.2.dp,
+            )
+        }
+        if (onDelete != null) {
+            Box(
+                modifier = Modifier
+                    .size(48.dp)
+                    .clip(CircleShape)
+                    .clickable(role = Role.Button, onClick = onDelete)
+                    .semantics { contentDescription = "${zikir.name} zikrini sil" },
+                contentAlignment = Alignment.Center,
+            ) {
+                TesbihGlyphIcon(
+                    glyph = TesbihGlyph.Trash,
+                    tint = palette.danger,
+                    modifier = Modifier.size(20.dp),
+                    strokeWidth = 2.dp,
+                )
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Settings sheet
+// ---------------------------------------------------------------------------
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun TesbihSettingsSheet(
+    material: BeadMaterial,
+    seriesMode: SeriesMode,
+    leftHandMode: Boolean,
+    showArabic: Boolean,
+    tapToAdvanceEnabled: Boolean,
+    dailyTotal: Int,
+    onSelectMaterial: (BeadMaterial) -> Unit,
+    onSelectSeriesMode: (SeriesMode) -> Unit,
+    onSetLeftHandMode: (Boolean) -> Unit,
+    onSetShowArabic: (Boolean) -> Unit,
+    onSetTapToAdvance: (Boolean) -> Unit,
+    onDismissRequest: () -> Unit,
+) {
+    val seriesOptions = remember {
+        listOf(SeriesMode.M33, SeriesMode.M99, SeriesMode.M100, SeriesMode.SERBEST)
+    }
+
+    TesbihSheetContainer(onDismissRequest = onDismissRequest) { closeSheet ->
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 20.dp)
+                .padding(bottom = 26.dp),
+        ) {
+            SheetHeader(title = "Ayarlar", onClose = closeSheet)
+            Spacer(Modifier.height(12.dp))
+
+            SectionLabel("Malzeme")
+            Spacer(Modifier.height(6.dp))
+            Column(
+                modifier = Modifier.selectableGroup(),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                for (option in TesbihMaterialOrder) {
+                    MaterialOptionRow(
+                        material = option,
+                        selected = option == material,
+                        onClick = { onSelectMaterial(option) },
+                    )
+                }
+            }
+
+            Spacer(Modifier.height(16.dp))
+            SectionLabel("Seri Modu")
+            Spacer(Modifier.height(6.dp))
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .selectableGroup(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                for (mode in seriesOptions) {
+                    SeriesSegment(
+                        mode = mode,
+                        selected = mode == seriesMode,
+                        onClick = { onSelectSeriesMode(mode) },
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+            }
+
+            Spacer(Modifier.height(16.dp))
+            SectionLabel("Tercihler")
+            Spacer(Modifier.height(2.dp))
+            ToggleSettingRow(
+                label = "Sol El Modu",
+                description = "Kontrol paneli ve tesbih şeridi yer değiştirir.",
+                checked = leftHandMode,
+                onToggle = { onSetLeftHandMode(!leftHandMode) },
+            )
+            ToggleSettingRow(
+                label = "Arapça Metni Göster",
+                description = "Zikir adının üstünde Arapça hat görünür.",
+                checked = showArabic,
+                onToggle = { onSetShowArabic(!showArabic) },
+            )
+            ToggleSettingRow(
+                label = "Tek Dokunuşla Çekme",
+                description = "Tesbih alanına dokunarak bir tane ilerletir.",
+                checked = tapToAdvanceEnabled,
+                onToggle = { onSetTapToAdvance(!tapToAdvanceEnabled) },
+            )
+
+            Spacer(Modifier.height(14.dp))
+            DailyTotalSummary(dailyTotal = dailyTotal)
+            Spacer(Modifier.height(8.dp))
+        }
+    }
+}
+
+@Composable
+private fun MaterialOptionRow(
+    material: BeadMaterial,
+    selected: Boolean,
+    onClick: () -> Unit,
+) {
+    val palette = TesbihTheme.palette
+    val shape = RoundedCornerShape(14.dp)
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(56.dp)
+            .clip(shape)
+            .background(if (selected) palette.surfaceRaised else palette.surface)
+            .border(
+                width = if (selected) 1.5.dp else 1.dp,
+                color = if (selected) palette.accent else palette.outlineStrong,
+                shape = shape,
+            )
+            .selectable(
+                selected = selected,
+                role = Role.RadioButton,
+                onClick = onClick,
+            )
+            .padding(horizontal = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        TesbihBeadSwatch(material = material, modifier = Modifier.size(32.dp))
+        Spacer(Modifier.width(12.dp))
+        Text(
+            text = material.displayName,
+            style = TextStyle(
+                fontSize = 18.sp,
+                lineHeight = 24.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = palette.textPrimary,
+            ),
+            modifier = Modifier.weight(1f),
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        if (selected) {
+            Spacer(Modifier.width(8.dp))
+            TesbihGlyphIcon(
+                glyph = TesbihGlyph.Check,
+                tint = palette.accent,
+                modifier = Modifier.size(18.dp),
+                strokeWidth = 2.2.dp,
+            )
+        }
+    }
+}
+
+@Composable
+private fun SeriesSegment(
+    mode: SeriesMode,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val palette = TesbihTheme.palette
+    val shape = RoundedCornerShape(12.dp)
+    Box(
+        modifier = modifier
+            .height(52.dp)
+            .clip(shape)
+            .background(if (selected) palette.accent else palette.surface)
+            .border(
+                width = if (selected) 1.5.dp else 1.dp,
+                color = if (selected) palette.accent else palette.outlineStrong,
+                shape = shape,
+            )
+            .selectable(
+                selected = selected,
+                role = Role.RadioButton,
+                onClick = onClick,
+            ),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = mode.label,
+            style = TextStyle(
+                fontSize = 16.sp,
+                lineHeight = 22.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = if (selected) palette.onAccent else palette.textPrimary,
+                fontFeatureSettings = "tnum",
+            ),
+            maxLines = 1,
+        )
+    }
+}
+
+@Composable
+private fun ToggleSettingRow(
+    label: String,
+    description: String,
+    checked: Boolean,
+    onToggle: () -> Unit,
+) {
+    val palette = TesbihTheme.palette
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 60.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .toggleable(
+                value = checked,
+                role = Role.Switch,
+                onValueChange = { onToggle() },
+            )
+            .padding(vertical = 6.dp, horizontal = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .padding(end = 12.dp),
+        ) {
+            Text(
+                text = label,
+                style = TextStyle(
+                    fontSize = 17.sp,
+                    lineHeight = 22.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = palette.textPrimary,
+                ),
+            )
+            Spacer(Modifier.height(2.dp))
+            Text(
+                text = description,
+                style = TextStyle(
+                    fontSize = 15.sp,
+                    lineHeight = 20.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = palette.textSecondary,
+                ),
+            )
+        }
+        Switch(
+            checked = checked,
+            onCheckedChange = null,
+            colors = SwitchDefaults.colors(
+                checkedThumbColor = palette.onAccent,
+                checkedTrackColor = palette.accent,
+                checkedBorderColor = palette.accent,
+                uncheckedThumbColor = palette.textSecondary,
+                uncheckedTrackColor = palette.surfaceRaised,
+                uncheckedBorderColor = palette.outlineStrong,
+            ),
+        )
+    }
+}
+
+@Composable
+private fun DailyTotalSummary(dailyTotal: Int) {
+    val palette = TesbihTheme.palette
+    val shape = RoundedCornerShape(14.dp)
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(shape)
+            .background(palette.surfaceRaised)
+            .border(1.dp, palette.outlineStrong, shape)
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = "Bugünkü Toplam",
+                style = TextStyle(
+                    fontSize = 16.sp,
+                    lineHeight = 22.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = palette.textPrimary,
+                ),
+            )
+            Spacer(Modifier.height(2.dp))
+            Text(
+                text = "Sıfırlama günlük toplamı etkilemez.",
+                style = TextStyle(
+                    fontSize = 15.sp,
+                    lineHeight = 20.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = palette.textSecondary,
+                ),
+            )
+        }
+        Spacer(Modifier.width(12.dp))
+        Text(
+            text = dailyTotal.toString(),
+            style = TextStyle(
+                fontSize = 28.sp,
+                lineHeight = 34.sp,
+                fontWeight = FontWeight.Bold,
+                color = palette.accent,
+                fontFeatureSettings = "tnum",
+            ),
+            maxLines = 1,
+        )
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Custom high-contrast input
+// ---------------------------------------------------------------------------
+
+@Composable
+private fun TesbihTextField(
+    value: String,
+    onValueChange: (String) -> Unit,
+    label: String,
+    placeholder: String,
+    modifier: Modifier = Modifier,
+    isError: Boolean = false,
+    keyboardType: KeyboardType = KeyboardType.Text,
+    imeAction: ImeAction = ImeAction.Next,
+) {
+    val palette = TesbihTheme.palette
+    val focusManager = LocalFocusManager.current
+    val interaction = remember { MutableInteractionSource() }
+    val focused by interaction.collectIsFocusedAsState()
+    val shape = RoundedCornerShape(12.dp)
+    val borderColor = when {
+        isError -> palette.danger
+        focused -> palette.accent
+        else -> palette.outlineStrong
+    }
+    val borderWidth = if (focused || isError) 1.5.dp else 1.dp
+
+    Column(modifier = modifier.fillMaxWidth()) {
+        Text(
+            text = label,
+            style = TextStyle(
+                fontSize = 15.sp,
+                lineHeight = 20.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = if (isError) palette.danger else palette.textSecondary,
+            ),
+        )
+        Spacer(Modifier.height(6.dp))
+        BasicTextField(
+            value = value,
+            onValueChange = onValueChange,
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 52.dp),
+            textStyle = TextStyle(
+                fontSize = 18.sp,
+                lineHeight = 24.sp,
+                fontWeight = FontWeight.Medium,
+                color = palette.textPrimary,
+            ),
+            singleLine = true,
+            cursorBrush = SolidColor(palette.accent),
+            interactionSource = interaction,
+            keyboardOptions = KeyboardOptions(
+                keyboardType = keyboardType,
+                imeAction = imeAction,
+            ),
+            keyboardActions = KeyboardActions(
+                onDone = { focusManager.clearFocus() },
+                onGo = { focusManager.clearFocus() },
+                onSearch = { focusManager.clearFocus() },
+                onSend = { focusManager.clearFocus() },
+                onNext = { focusManager.moveFocus(FocusDirection.Down) },
+            ),
+            decorationBox = { innerTextField ->
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 52.dp)
+                        .clip(shape)
+                        .background(palette.surfaceRaised)
+                        .border(borderWidth, borderColor, shape)
+                        .padding(horizontal = 14.dp, vertical = 13.dp),
+                    contentAlignment = Alignment.CenterStart,
+                ) {
+                    if (value.isEmpty()) {
+                        Text(
+                            text = placeholder,
+                            style = TextStyle(
+                                fontSize = 17.sp,
+                                lineHeight = 22.sp,
+                                fontWeight = FontWeight.Normal,
+                                color = palette.textSecondary,
+                            ),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    innerTextField()
+                }
+            },
+        )
+    }
+}
