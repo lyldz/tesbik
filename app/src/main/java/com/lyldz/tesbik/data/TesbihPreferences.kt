@@ -10,6 +10,8 @@ import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.lyldz.tesbik.domain.BeadWearModel
+import com.lyldz.tesbik.domain.WearCounters
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.first
@@ -18,6 +20,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.IOException
 import java.time.LocalDate
+import java.util.Locale
 
 private val Context.tesbihDataStore: DataStore<Preferences> by preferencesDataStore(
     name = "tesbih_preferences"
@@ -42,7 +45,23 @@ data class TesbihStoredState(
     val tapToAdvanceEnabled: Boolean = true,
     val customZikirs: List<ZikirItem> = emptyList(),
     val activeTarget: Int? = null,
-    val hasActiveTarget: Boolean = false
+    val hasActiveTarget: Boolean = false,
+    val wearEnabled: Boolean = true,
+    val wearAlgorithmVersion: Int = BeadWearModel.WEAR_ALGORITHM_VERSION,
+    val wearCounters: WearCounters = WearCounters()
+)
+
+/**
+ * Accepted count snapshot written atomically together with the material's
+ * permanent wear lifetime and seed.
+ */
+data class AcceptedCountUpdate(
+    val material: BeadMaterial,
+    val counter: Int,
+    val completedRounds: Int,
+    val dailyTotal: Int,
+    val lifetimeDelta: Int,
+    val seedCandidate: Long = 0L
 )
 
 class TesbihPreferences(context: Context) {
@@ -92,6 +111,53 @@ class TesbihPreferences(context: Context) {
             prefs[Keys.SHOW_ARABIC] = uiState.showArabic
             prefs[Keys.TAP_TO_ADVANCE] = uiState.tapToAdvanceEnabled
             prefs[Keys.CUSTOM_ZIKIRS] = customZikirsJson
+            prefs[Keys.WEAR_ENABLED] = uiState.wearEnabled
+            prefs[Keys.WEAR_ALGORITHM_VERSION] = uiState.wearAlgorithmVersion
+        }
+    }
+
+    /**
+     * Persists one accepted count atomically: counter, completed rounds, daily
+     * total, the captured material's lifetime total and its first seed all go
+     * into the same DataStore edit. Permanent wear keys are intentionally not
+     * touched by [save], so counter resets can never clear them.
+     */
+    suspend fun recordCount(update: AcceptedCountUpdate) {
+        val today = LocalDate.now().toEpochDay()
+        store.edit { prefs ->
+            prefs[Keys.COUNTER] = update.counter.coerceAtLeast(0)
+            prefs[Keys.COMPLETED_ROUNDS] = update.completedRounds.coerceAtLeast(0)
+            prefs[Keys.DAILY_TOTAL] = update.dailyTotal.coerceAtLeast(0)
+            prefs[Keys.DAILY_EPOCH_DAY] = today
+            if (update.lifetimeDelta > 0) {
+                val lifetimeKey = Keys.wearLifetime(update.material)
+                prefs[lifetimeKey] = WearCounters.incrementLifetimeTotal(
+                    prefs[lifetimeKey] ?: 0L,
+                    update.lifetimeDelta
+                )
+            }
+            val seedKey = Keys.wearSeed(update.material)
+            val existingSeed = prefs[seedKey] ?: 0L
+            if (existingSeed == 0L && update.seedCandidate != 0L) {
+                prefs[seedKey] = update.seedCandidate
+            }
+        }
+    }
+
+    /**
+     * Backfills missing seeds for installs that already accumulated lifetime
+     * wear before seeds were stored. Existing seeds are never overwritten.
+     */
+    suspend fun ensureSeeds(seeds: Map<BeadMaterial, Long>) {
+        if (seeds.isEmpty()) return
+        store.edit { prefs ->
+            for ((material, seed) in seeds) {
+                if (seed == 0L) continue
+                val key = Keys.wearSeed(material)
+                if ((prefs[key] ?: 0L) == 0L) {
+                    prefs[key] = seed
+                }
+            }
         }
     }
 
@@ -99,6 +165,13 @@ class TesbihPreferences(context: Context) {
         val today = LocalDate.now().toEpochDay()
         val storedDay = this[Keys.DAILY_EPOCH_DAY] ?: today
         val sameDay = storedDay == today
+        val lifetimeTotals = HashMap<BeadMaterial, Long>(BeadMaterial.values().size)
+        val seeds = HashMap<BeadMaterial, Long>(BeadMaterial.values().size)
+        for (material in BeadMaterial.values()) {
+            lifetimeTotals[material] =
+                (this[Keys.wearLifetime(material)] ?: 0L).coerceAtLeast(0L)
+            seeds[material] = this[Keys.wearSeed(material)] ?: 0L
+        }
         return TesbihStoredState(
             activeZikirId = this[Keys.ACTIVE_ZIKIR_ID],
             counter = (this[Keys.COUNTER] ?: 0).coerceAtLeast(0),
@@ -114,7 +187,14 @@ class TesbihPreferences(context: Context) {
             leftHandMode = this[Keys.LEFT_HAND_MODE] ?: false,
             showArabic = this[Keys.SHOW_ARABIC] ?: true,
             tapToAdvanceEnabled = this[Keys.TAP_TO_ADVANCE] ?: true,
-            customZikirs = decodeCustomZikirs(this[Keys.CUSTOM_ZIKIRS])
+            customZikirs = decodeCustomZikirs(this[Keys.CUSTOM_ZIKIRS]),
+            wearEnabled = this[Keys.WEAR_ENABLED] ?: true,
+            wearAlgorithmVersion = (this[Keys.WEAR_ALGORITHM_VERSION] ?: BeadWearModel.WEAR_ALGORITHM_VERSION)
+                .takeIf { it >= 1 } ?: BeadWearModel.WEAR_ALGORITHM_VERSION,
+            wearCounters = WearCounters(
+                lifetimeTotals = lifetimeTotals,
+                seeds = seeds
+            )
         )
     }
 
@@ -183,6 +263,14 @@ class TesbihPreferences(context: Context) {
         val SHOW_ARABIC = booleanPreferencesKey("show_arabic")
         val TAP_TO_ADVANCE = booleanPreferencesKey("tap_to_advance")
         val CUSTOM_ZIKIRS = stringPreferencesKey("custom_zikirs_json")
+        val WEAR_ENABLED = booleanPreferencesKey("wear_enabled")
+        val WEAR_ALGORITHM_VERSION = intPreferencesKey("wear_algorithm_version")
+
+        fun wearLifetime(material: BeadMaterial): Preferences.Key<Long> =
+            longPreferencesKey("wear_lifetime_${material.name.lowercase(Locale.ROOT)}")
+
+        fun wearSeed(material: BeadMaterial): Preferences.Key<Long> =
+            longPreferencesKey("wear_seed_${material.name.lowercase(Locale.ROOT)}")
     }
 
     companion object {

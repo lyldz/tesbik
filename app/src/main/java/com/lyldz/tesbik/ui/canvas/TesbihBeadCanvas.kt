@@ -1,13 +1,17 @@
 package com.lyldz.tesbik.ui.canvas
 
-import androidx.compose.foundation.Canvas
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
@@ -23,10 +27,16 @@ import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.unit.dp
 import androidx.compose.runtime.withFrameNanos
+import com.lyldz.tesbik.domain.BeadWearModel
+import com.lyldz.tesbik.domain.WearMark
+import com.lyldz.tesbik.domain.WearMarkKind
 import com.lyldz.tesbik.physics.PhysicsEvent
 import com.lyldz.tesbik.physics.PhysicsSnapshot
 import com.lyldz.tesbik.physics.TesbihPhysicsEngine
 import com.lyldz.tesbik.ui.theme.TesbihPalette
+import com.lyldz.tesbik.ui.theme.WearProfile
+import com.lyldz.tesbik.ui.theme.rememberReducedMotion
+import com.lyldz.tesbik.ui.theme.wearProfileFor
 import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.exp
@@ -58,6 +68,13 @@ private const val DURAK_SEATING_GAP_RATIO = 0.08f
 private const val DURAK_RX_RATIO = 0.38f
 private const val DURAK_RY_RATIO = 0.125f
 
+/** Stage-change crossfade only; there is no per-count continuous animation. */
+private const val WEAR_TRANSITION_MS = 200
+
+/** Bounded per-bead wear geometry cache (visible beads x current/previous stage). */
+private const val MAX_WEAR_GEOMETRY_ENTRIES = 96
+private const val MAX_WEAR_STYLE_ENTRIES = 8
+
 private data class StrandBead(
     val x: Float,
     val y: Float,
@@ -70,6 +87,72 @@ private data class MovingProbe(
     val progress: Float,
     val hasDurakAfter: Boolean,
 )
+
+private enum class WearLayer { STAIN, PEEL, FLAKE, CRACK, SCRATCH, CHIP }
+
+private class WearPathEntry(
+    val path: Path,
+    val layer: WearLayer,
+    val strong: Boolean,
+)
+
+private class WearGeometry(
+    val entries: List<WearPathEntry>,
+)
+
+private class WearStyle(
+    val ovalPath: Path,
+    val matteBrush: Brush,
+    val patinaBrush: Brush,
+    val edgeBrush: Brush,
+    val scratchStroke: Stroke,
+    val crackStroke: Stroke,
+    val patchEdgeStroke: Stroke,
+)
+
+/**
+ * Mutable frame descriptor updated by the drawWithCache builder on stage or
+ * transition changes; positions and count numbering are read in the draw phase.
+ */
+private class WearFrame {
+    var active: Boolean = false
+    var profile: WearProfile? = null
+    var style: WearStyle? = null
+    var r: Float = 0f
+    var materialOrdinal: Int = 0
+    var modeKey: Int = 0
+    var seed: Long = 0L
+    var algorithmVersion: Int = 1
+    var currentStage: Int = 0
+    var previousStage: Int = 0
+    var crossfade: Float = 1f
+    var currentNormalized: Float = 0f
+    var previousNormalized: Float = 0f
+}
+
+/** Bounded deterministic cache: no Random/allocation on steady frames. */
+private class WearRenderCache {
+    private val styles = object : LinkedHashMap<Long, WearStyle>(MAX_WEAR_STYLE_ENTRIES, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Long, WearStyle>?): Boolean =
+            size > MAX_WEAR_STYLE_ENTRIES
+    }
+    private val geometries = object : LinkedHashMap<Long, WearGeometry>(MAX_WEAR_GEOMETRY_ENTRIES, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Long, WearGeometry>?): Boolean =
+            size > MAX_WEAR_GEOMETRY_ENTRIES
+    }
+
+    fun getStyle(key: Long): WearStyle? = styles[key]
+
+    fun putStyle(key: Long, style: WearStyle) {
+        styles[key] = style
+    }
+
+    fun getGeometry(key: Long): WearGeometry? = geometries[key]
+
+    fun putGeometry(key: Long, geometry: WearGeometry) {
+        geometries[key] = geometry
+    }
+}
 
 /**
  * 60-120 fps procedural tesbih strand.
@@ -91,9 +174,26 @@ fun TesbihBeadCanvas(
     beadDiameterPx: Float,
     onPhysicsEvents: (List<PhysicsEvent>) -> Unit,
     modifier: Modifier = Modifier,
+    wearEnabled: Boolean = true,
+    wearStage: Int = 0,
+    wearSeed: Long = 0L,
+    wearAlgorithmVersion: Int = BeadWearModel.WEAR_ALGORITHM_VERSION,
+    seriesModeOrdinal: Int = 0,
 ) {
     val currentOnEvents by rememberUpdatedState(onPhysicsEvents)
     val frameTick = remember { mutableLongStateOf(0L) }
+    val reducedMotion = rememberReducedMotion()
+    val wearProfile = remember(palette.material) { wearProfileFor(palette.material) }
+    val wearRenderCache = remember { WearRenderCache() }
+    val wearFrame = remember { WearFrame() }
+    val normalizedStage = if (wearEnabled) {
+        wearStage.coerceIn(0, BeadWearModel.MAX_STAGE)
+    } else {
+        0
+    }
+    val currentStageState = remember { mutableIntStateOf(normalizedStage) }
+    val previousStageState = remember { mutableIntStateOf(normalizedStage) }
+    val transition = remember { Animatable(1f) }
 
     LaunchedEffect(physicsEngine) {
         var lastNanos = withFrameNanos { it }
@@ -111,15 +211,474 @@ fun TesbihBeadCanvas(
         }
     }
 
-    Canvas(modifier = modifier) {
-        // Draw-phase state read: schedules the next draw without recomposition.
-        @Suppress("UNUSED_VARIABLE")
-        val tick = frameTick.longValue
-        drawStrand(
-            snapshot = physicsEngine.snapshot,
-            engine = physicsEngine,
-            palette = palette,
-            requestedDiameterPx = beadDiameterPx,
+    // Crossfade only when the stage threshold is crossed (150-250 ms).
+    LaunchedEffect(normalizedStage) {
+        if (normalizedStage == currentStageState.intValue) return@LaunchedEffect
+        previousStageState.intValue = currentStageState.intValue
+        currentStageState.intValue = normalizedStage
+        if (reducedMotion) {
+            transition.snapTo(1f)
+            previousStageState.intValue = normalizedStage
+        } else {
+            transition.snapTo(0f)
+            transition.animateTo(
+                targetValue = 1f,
+                animationSpec = tween(durationMillis = WEAR_TRANSITION_MS),
+            )
+            previousStageState.intValue = normalizedStage
+        }
+    }
+
+    // The builder caches size/material/stage paths, brushes and strokes; the
+    // draw lambda only updates bead positions and the stage crossfade alpha.
+    Spacer(
+        modifier = modifier.drawWithCache {
+            val w = size.width
+            val d = min(beadDiameterPx, w * 0.62f).coerceAtLeast(8f)
+            val r = d * 0.5f
+            val materialOrdinal = palette.material.ordinal
+            val currentStage = currentStageState.intValue
+            val previousStage = previousStageState.intValue
+            val crossfade = if (currentStage == previousStage) {
+                1f
+            } else {
+                transition.value.coerceIn(0f, 1f)
+            }
+            wearFrame.r = r
+            wearFrame.profile = wearProfile
+            wearFrame.materialOrdinal = materialOrdinal
+            wearFrame.modeKey = seriesModeOrdinal
+            wearFrame.seed = wearSeed
+            wearFrame.algorithmVersion = wearAlgorithmVersion
+            wearFrame.currentStage = currentStage
+            wearFrame.previousStage = previousStage
+            wearFrame.crossfade = crossfade
+            wearFrame.currentNormalized = BeadWearModel.normalizedWearForStage(currentStage)
+            wearFrame.previousNormalized = BeadWearModel.normalizedWearForStage(previousStage)
+            if (currentStage > 0 || previousStage > 0) {
+                val styleKey = wearStyleKey(r, materialOrdinal, wearProfile.motif.ordinal)
+                var style = wearRenderCache.getStyle(styleKey)
+                if (style == null) {
+                    style = buildWearStyle(r, wearProfile)
+                    wearRenderCache.putStyle(styleKey, style)
+                }
+                wearFrame.style = style
+                wearFrame.active = true
+            } else {
+                wearFrame.style = null
+                wearFrame.active = false
+            }
+            onDrawBehind {
+                // Draw-phase state read: schedules the next draw without recomposition.
+                @Suppress("UNUSED_VARIABLE")
+                val tick = frameTick.longValue
+                drawStrand(
+                    snapshot = physicsEngine.snapshot,
+                    engine = physicsEngine,
+                    palette = palette,
+                    requestedDiameterPx = beadDiameterPx,
+                    wearFrame = wearFrame,
+                    wearRenderCache = wearRenderCache,
+                )
+            }
+        }
+    )
+}
+
+// ---------------------------------------------------------------------------
+// Visual wear: cached brushes/paths, deterministic marks, stage crossfade
+// ---------------------------------------------------------------------------
+
+private fun wearStyleKey(r: Float, materialOrdinal: Int, motifOrdinal: Int): Long =
+    mixWearKey(
+        r.toRawBits().toLong(),
+        materialOrdinal.toLong(),
+        motifOrdinal.toLong(),
+        0L,
+        0L,
+        0L,
+    )
+
+private fun wearGeometryKey(
+    r: Float,
+    materialOrdinal: Int,
+    modeKey: Int,
+    seed: Long,
+    beadId: Int,
+    visibleStage: Int,
+    algorithmVersion: Int,
+): Long {
+    val materialAndMode = (materialOrdinal.toLong() shl 8) or (modeKey.toLong() and 0xFFL)
+    return mixWearKey(
+        r.toRawBits().toLong(),
+        materialAndMode,
+        seed,
+        beadId.toLong(),
+        visibleStage.toLong(),
+        algorithmVersion.toLong(),
+    )
+}
+
+private fun mixWearKey(a: Long, b: Long, c: Long, d: Long, e: Long, f: Long): Long {
+    var h = -7046029254386353131L
+    h = mixWearStep(h, a)
+    h = mixWearStep(h, b)
+    h = mixWearStep(h, c)
+    h = mixWearStep(h, d)
+    h = mixWearStep(h, e)
+    h = mixWearStep(h, f)
+    return h
+}
+
+private fun mixWearStep(h: Long, value: Long): Long {
+    var z = h xor (value + -7046029254386353131L + (h shl 6) + (h ushr 2))
+    z = (z xor (z ushr 30)) * -4658895280553007687L
+    z = (z xor (z ushr 27)) * -7723592293110705685L
+    return z xor (z ushr 31)
+}
+
+private fun buildWearStyle(r: Float, profile: WearProfile): WearStyle {
+    val oval = Path().apply { addOval(Rect(-r, -r, r, r)) }
+    val matteBrush = Brush.radialGradient(
+        0.00f to profile.matteColor.copy(alpha = 0.55f),
+        0.55f to profile.matteColor.copy(alpha = 0.45f),
+        1.00f to profile.matteColor.copy(alpha = 0.62f),
+        center = Offset.Zero,
+        radius = r,
+    )
+    val patinaBrush = Brush.radialGradient(
+        0.00f to profile.patinaColor.copy(alpha = 0.45f),
+        0.55f to profile.patinaColor.copy(alpha = 0.36f),
+        0.82f to profile.deepenColor.copy(alpha = 0.55f),
+        1.00f to profile.deepenColor.copy(alpha = 0.80f),
+        center = Offset.Zero,
+        radius = r,
+    )
+    val edgeBrush = Brush.radialGradient(
+        0.00f to Color.Transparent,
+        0.58f to Color.Transparent,
+        0.76f to profile.edgeTint.copy(alpha = 0.18f),
+        0.90f to profile.edgeTint.copy(alpha = 0.55f),
+        1.00f to profile.edgeTint.copy(alpha = 0.88f),
+        center = Offset.Zero,
+        radius = r,
+    )
+    return WearStyle(
+        ovalPath = oval,
+        matteBrush = matteBrush,
+        patinaBrush = patinaBrush,
+        edgeBrush = edgeBrush,
+        scratchStroke = Stroke(width = r * 0.012f, cap = StrokeCap.Round),
+        crackStroke = Stroke(width = r * 0.020f, cap = StrokeCap.Round),
+        patchEdgeStroke = Stroke(
+            width = r * 0.010f,
+            cap = StrokeCap.Round,
+            join = StrokeJoin.Round,
+        ),
+    )
+}
+
+private fun buildWearGeometry(
+    r: Float,
+    materialOrdinal: Int,
+    profile: WearProfile,
+    seed: Long,
+    beadId: Int,
+    visibleStage: Int,
+    algorithmVersion: Int,
+): WearGeometry {
+    val marks = BeadWearModel.marksUpToStage(
+        materialId = materialOrdinal,
+        materialSeed = seed,
+        beadId = beadId,
+        upToStage = visibleStage,
+        motif = profile.motif,
+        weights = profile.markWeights,
+        algorithmVersion = algorithmVersion,
+    )
+    val paths = arrayOfNulls<Path>(WearLayer.values().size * 2)
+    val used = BooleanArray(WearLayer.values().size * 2)
+    for (mark in marks) {
+        val layer = when (mark.kind) {
+            WearMarkKind.SCRATCH -> WearLayer.SCRATCH
+            WearMarkKind.CRACK -> WearLayer.CRACK
+            WearMarkKind.CHIP -> WearLayer.CHIP
+            WearMarkKind.FLAKE -> WearLayer.FLAKE
+            WearMarkKind.PEEL -> WearLayer.PEEL
+            WearMarkKind.STAIN -> WearLayer.STAIN
+        }
+        val strongSlot = mark.exposure >= 0.55f
+        val index = layer.ordinal * 2 + if (strongSlot) 0 else 1
+        var path = paths[index]
+        if (path == null) {
+            path = Path()
+            paths[index] = path
+        }
+        used[index] = true
+        when (mark.kind) {
+            WearMarkKind.SCRATCH, WearMarkKind.CRACK -> addWearStroke(path, mark, r)
+            WearMarkKind.CHIP, WearMarkKind.FLAKE, WearMarkKind.PEEL, WearMarkKind.STAIN ->
+                addWearPatch(path, mark, r)
+        }
+    }
+    val entries = ArrayList<WearPathEntry>(8)
+    val layerCount = WearLayer.values().size
+    for (layerIndex in 0 until layerCount) {
+        for (slot in 0..1) {
+            val index = layerIndex * 2 + slot
+            val path = paths[index]
+            if (path != null && used[index]) {
+                entries.add(
+                    WearPathEntry(
+                        path = path,
+                        layer = WearLayer.values()[layerIndex],
+                        strong = slot == 0,
+                    )
+                )
+            }
+        }
+    }
+    return WearGeometry(entries)
+}
+
+private fun addWearStroke(path: Path, mark: WearMark, r: Float) {
+    val sx = mark.x * r
+    val sy = mark.y * r
+    val ex = mark.endX * r
+    val ey = mark.endY * r
+    val cx = mark.controlX * r
+    val cy = mark.controlY * r
+    // Exact quadratic-to-cubic conversion keeps the curve allocation-free.
+    val c1x = sx + (2f / 3f) * (cx - sx)
+    val c1y = sy + (2f / 3f) * (cy - sy)
+    val c2x = ex + (2f / 3f) * (cx - ex)
+    val c2y = ey + (2f / 3f) * (cy - ey)
+    path.moveTo(sx, sy)
+    path.cubicTo(c1x, c1y, c2x, c2y, ex, ey)
+}
+
+private fun addWearPatch(path: Path, mark: WearMark, r: Float) {
+    val vertices = when (mark.kind) {
+        WearMarkKind.CHIP -> 5
+        WearMarkKind.FLAKE -> 7
+        WearMarkKind.PEEL -> 8
+        else -> 11
+    }
+    val angular = mark.kind == WearMarkKind.CHIP
+    val cx = mark.x * r
+    val cy = mark.y * r
+    val radius = mark.radius * r
+    val cosR = cos(mark.rotation)
+    val sinR = sin(mark.rotation)
+    for (i in 0 until vertices) {
+        val theta = (i.toFloat() / vertices) * (Math.PI.toFloat() * 2f)
+        val wobble = if (angular) {
+            0.72f + 0.34f * sin(mark.shapeSeed * 17.31f + i * 5.17f)
+        } else {
+            0.86f + 0.16f * sin(mark.shapeSeed * 12.9898f + i * 4.1414f)
+        }
+        val lx = cos(theta) * radius * wobble
+        val ly = sin(theta) * radius * mark.elongation * wobble
+        val px = cx + lx * cosR - ly * sinR
+        val py = cy + lx * sinR + ly * cosR
+        if (i == 0) path.moveTo(px, py) else path.lineTo(px, py)
+    }
+    path.close()
+}
+
+private fun DrawScope.drawBeadWear(
+    cx: Float,
+    cy: Float,
+    r: Float,
+    beadId: Int,
+    stage: Int,
+    normalizedWear: Float,
+    effectiveWear: Float,
+    overlayAlpha: Float,
+    frame: WearFrame,
+    renderCache: WearRenderCache,
+) {
+    val profile = frame.profile ?: return
+    val style = frame.style ?: return
+    val alpha = overlayAlpha.coerceIn(0f, 1f)
+    if (alpha <= 0.001f || effectiveWear <= 0.0005f) return
+    val visibleStage = min(
+        stage,
+        BeadWearModel.visibleWearStage(effectiveWear, normalizedWear, stage)
+    )
+    val geometry = if (visibleStage > 0) {
+        val key = wearGeometryKey(
+            r = r,
+            materialOrdinal = frame.materialOrdinal,
+            modeKey = frame.modeKey,
+            seed = frame.seed,
+            beadId = beadId,
+            visibleStage = visibleStage,
+            algorithmVersion = frame.algorithmVersion,
+        )
+        var cached = renderCache.getGeometry(key)
+        if (cached == null) {
+            cached = buildWearGeometry(
+                r = r,
+                materialOrdinal = frame.materialOrdinal,
+                profile = profile,
+                seed = frame.seed,
+                beadId = beadId,
+                visibleStage = visibleStage,
+                algorithmVersion = frame.algorithmVersion,
+            )
+            renderCache.putGeometry(key, cached)
+        }
+        cached
+    } else {
+        null
+    }
+    val surface = (effectiveWear * alpha).coerceIn(0f, 1f)
+    translate(left = cx, top = cy) {
+        clipPath(style.ovalPath) {
+            drawCircle(
+                brush = style.matteBrush,
+                radius = r,
+                center = Offset.Zero,
+                alpha = (profile.dullness * 0.62f * surface).coerceIn(0f, 1f),
+            )
+            drawCircle(
+                brush = style.patinaBrush,
+                radius = r,
+                center = Offset.Zero,
+                alpha = ((profile.darken * 0.72f + profile.colorShift * 0.42f) * surface)
+                    .coerceIn(0f, 1f),
+            )
+            drawCircle(
+                brush = style.edgeBrush,
+                radius = r,
+                center = Offset.Zero,
+                alpha = (profile.edgeWear * 0.88f * surface).coerceIn(0f, 1f),
+            )
+            if (geometry != null) {
+                for (entry in geometry.entries) {
+                    val layerAlpha = alpha * if (entry.strong) 1f else 0.45f
+                    when (entry.layer) {
+                        WearLayer.STAIN -> drawPath(
+                            path = entry.path,
+                            color = profile.stainColor,
+                            alpha = (layerAlpha * 0.42f).coerceIn(0f, 1f),
+                        )
+                        WearLayer.PEEL -> drawPath(
+                            path = entry.path,
+                            color = profile.peelColor,
+                            alpha = (layerAlpha * 0.78f).coerceIn(0f, 1f),
+                        )
+                        WearLayer.FLAKE -> {
+                            drawPath(
+                                path = entry.path,
+                                color = profile.flakeColor,
+                                alpha = (layerAlpha * 0.80f).coerceIn(0f, 1f),
+                            )
+                            drawPath(
+                                path = entry.path,
+                                color = profile.edgeTint,
+                                alpha = (layerAlpha * 0.55f).coerceIn(0f, 1f),
+                                style = style.patchEdgeStroke,
+                            )
+                        }
+                        WearLayer.CRACK -> drawPath(
+                            path = entry.path,
+                            color = profile.crackColor,
+                            alpha = (layerAlpha * 0.80f).coerceIn(0f, 1f),
+                            style = style.crackStroke,
+                        )
+                        WearLayer.SCRATCH -> drawPath(
+                            path = entry.path,
+                            color = profile.scratchColor,
+                            alpha = (layerAlpha * 0.70f).coerceIn(0f, 1f),
+                            style = style.scratchStroke,
+                        )
+                        WearLayer.CHIP -> {
+                            drawPath(
+                                path = entry.path,
+                                color = profile.chipColor,
+                                alpha = (layerAlpha * 0.88f).coerceIn(0f, 1f),
+                            )
+                            drawPath(
+                                path = entry.path,
+                                color = profile.edgeTint,
+                                alpha = (layerAlpha * 0.62f).coerceIn(0f, 1f),
+                                style = style.patchEdgeStroke,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+private fun DrawScope.drawBeadWithWear(
+    cx: Float,
+    cy: Float,
+    r: Float,
+    palette: TesbihPalette,
+    beadId: Int,
+    frame: WearFrame,
+    renderCache: WearRenderCache,
+) {
+    if (!frame.active) {
+        drawBeadBody(cx, cy, r, palette, beadId, 1f)
+        return
+    }
+    val profile = frame.profile
+    if (profile == null) {
+        drawBeadBody(cx, cy, r, palette, beadId, 1f)
+        return
+    }
+    val durability = BeadWearModel.beadDurability(frame.seed, beadId)
+    val currentEffective = if (frame.currentStage > 0) {
+        BeadWearModel.effectiveWear(frame.currentNormalized, durability)
+    } else {
+        0f
+    }
+    val previousEffective = if (frame.previousStage > 0) {
+        BeadWearModel.effectiveWear(frame.previousNormalized, durability)
+    } else {
+        0f
+    }
+    val changingStage = frame.previousStage != frame.currentStage
+    val displayEffective = if (changingStage) {
+        previousEffective + (currentEffective - previousEffective) * frame.crossfade
+    } else {
+        currentEffective
+    }
+    val glossFactor = (1f - profile.dullness * displayEffective * 0.95f)
+        .coerceIn(0.05f, 1f)
+    drawBeadBody(cx, cy, r, palette, beadId, glossFactor)
+
+    if (frame.previousStage > 0 && changingStage && frame.crossfade < 1f) {
+        drawBeadWear(
+            cx = cx,
+            cy = cy,
+            r = r,
+            beadId = beadId,
+            stage = frame.previousStage,
+            normalizedWear = frame.previousNormalized,
+            effectiveWear = previousEffective,
+            overlayAlpha = 1f - frame.crossfade,
+            frame = frame,
+            renderCache = renderCache,
+        )
+    }
+    if (frame.currentStage > 0) {
+        drawBeadWear(
+            cx = cx,
+            cy = cy,
+            r = r,
+            beadId = beadId,
+            stage = frame.currentStage,
+            normalizedWear = frame.currentNormalized,
+            effectiveWear = currentEffective,
+            overlayAlpha = if (changingStage) frame.crossfade else 1f,
+            frame = frame,
+            renderCache = renderCache,
         )
     }
 }
@@ -129,6 +688,8 @@ private fun DrawScope.drawStrand(
     engine: TesbihPhysicsEngine,
     palette: TesbihPalette,
     requestedDiameterPx: Float,
+    wearFrame: WearFrame,
+    wearRenderCache: WearRenderCache,
 ) {
     val w = size.width
     val h = size.height
@@ -413,9 +974,13 @@ private fun DrawScope.drawStrand(
     for (b in beads) drawBeadShadow(b.x, b.y, r)
     for (b in movingBeads) drawBeadShadow(b.x, b.y, r)
 
-    // 3) bead bodies (layered radial gradients + marble clouds + AO + glints)
-    for (b in beads) drawBeadBody(b.x, b.y, r, palette, b.seed)
-    for (b in movingBeads) drawBeadBody(b.x, b.y, r, palette, b.seed)
+    // 3) bead bodies + crossfaded wear overlay (only visible beads are drawn)
+    for (b in beads) {
+        drawBeadWithWear(b.x, b.y, r, palette, b.seed, wearFrame, wearRenderCache)
+    }
+    for (b in movingBeads) {
+        drawBeadWithWear(b.x, b.y, r, palette, b.seed, wearFrame, wearRenderCache)
+    }
 
     // 3b) thread-hole recess AO at the exposed poles
     for ((pole, gapBelow) in openPoles) {
@@ -650,6 +1215,7 @@ private fun DrawScope.drawBeadBody(
     r: Float,
     palette: TesbihPalette,
     seed: Int,
+    glossFactor: Float = 1f,
 ) {
     val rTone = hash01(seed, 11)
     val rVeinA = hash01(seed, 23)
@@ -867,9 +1433,9 @@ private fun DrawScope.drawBeadBody(
         val rimRadius = r * 0.66f
         drawCircle(
             brush = Brush.radialGradient(
-                0.00f to palette.beadRim.copy(alpha = 0.32f * palette.specularStrength),
-                0.38f to palette.beadRim.copy(alpha = 0.17f * palette.specularStrength),
-                0.70f to palette.beadRim.copy(alpha = 0.055f * palette.specularStrength),
+                0.00f to palette.beadRim.copy(alpha = 0.32f * palette.specularStrength * glossFactor),
+                0.38f to palette.beadRim.copy(alpha = 0.17f * palette.specularStrength * glossFactor),
+                0.70f to palette.beadRim.copy(alpha = 0.055f * palette.specularStrength * glossFactor),
                 1.00f to Color.Transparent,
                 center = rimCenter,
                 radius = rimRadius,
@@ -884,9 +1450,9 @@ private fun DrawScope.drawBeadBody(
         val specR = r * 0.56f
         drawCircle(
             brush = Brush.radialGradient(
-                0.00f to palette.beadSpecular.copy(alpha = 0.64f * palette.specularStrength),
-                0.38f to palette.beadSpecular.copy(alpha = 0.28f * palette.specularStrength),
-                0.72f to palette.beadSpecular.copy(alpha = 0.07f * palette.specularStrength),
+                0.00f to palette.beadSpecular.copy(alpha = 0.64f * palette.specularStrength * glossFactor),
+                0.38f to palette.beadSpecular.copy(alpha = 0.28f * palette.specularStrength * glossFactor),
+                0.72f to palette.beadSpecular.copy(alpha = 0.07f * palette.specularStrength * glossFactor),
                 1.00f to Color.Transparent,
                 center = Offset(specX, specY),
                 radius = specR,
@@ -899,8 +1465,8 @@ private fun DrawScope.drawBeadBody(
         val glintR = r * 0.22f
         drawCircle(
             brush = Brush.radialGradient(
-                0.00f to Color.White.copy(alpha = 0.86f * palette.specularStrength),
-                0.45f to palette.beadSpecular.copy(alpha = 0.38f * palette.specularStrength),
+                0.00f to Color.White.copy(alpha = 0.86f * palette.specularStrength * glossFactor),
+                0.45f to palette.beadSpecular.copy(alpha = 0.38f * palette.specularStrength * glossFactor),
                 1.00f to Color.Transparent,
                 center = Offset(glintX, glintY),
                 radius = glintR,

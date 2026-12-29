@@ -572,12 +572,14 @@ fun TesbihSettingsSheet(
     leftHandMode: Boolean,
     showArabic: Boolean,
     tapToAdvanceEnabled: Boolean,
+    wearEnabled: Boolean,
     dailyTotal: Int,
     onSelectMaterial: (BeadMaterial) -> Unit,
     onSelectSeriesMode: (SeriesMode) -> Unit,
     onSetLeftHandMode: (Boolean) -> Unit,
     onSetShowArabic: (Boolean) -> Unit,
     onSetTapToAdvance: (Boolean) -> Unit,
+    onSetWearEnabled: (Boolean) -> Unit,
     onDismissRequest: () -> Unit,
 ) {
     val seriesOptions = remember {
@@ -649,6 +651,12 @@ fun TesbihSettingsSheet(
                 description = "Tesbih alanına dokunarak bir tane ilerletir.",
                 checked = tapToAdvanceEnabled,
                 onToggle = { onSetTapToAdvance(!tapToAdvanceEnabled) },
+            )
+            ToggleSettingRow(
+                label = "Görsel Aşınma",
+                description = "Saydıkça boncuk yüzeyi malzemeye göre eskir; sayaçlar korunur.",
+                checked = wearEnabled,
+                onToggle = { onSetWearEnabled(!wearEnabled) },
             )
 
             Spacer(Modifier.height(14.dp))
