@@ -46,7 +46,8 @@ class BeadSampleSelector(
             key = "bead:${material.name}",
             impactSpeedNormalized = impactSpeedNormalized,
             clipCount = clipCount,
-            isDurak = false
+            isDurak = false,
+            isDurakLanded = false
         )
     }
 
@@ -63,7 +64,26 @@ class BeadSampleSelector(
             key = "durak",
             impactSpeedNormalized = impactSpeedNormalized,
             clipCount = clipCount,
-            isDurak = true
+            isDurak = true,
+            isDurakLanded = false
+        )
+    }
+
+    /**
+     * Picks a noticeably softer durak clip for the independent separator's
+     * later landing. It shares the durak deck so the same clip never repeats
+     * back-to-back with the milestone bead hit.
+     */
+    fun selectDurakLanded(
+        impactSpeedNormalized: Float,
+        clipCount: Int
+    ): Selection = synchronized(lock) {
+        select(
+            key = "durak",
+            impactSpeedNormalized = impactSpeedNormalized,
+            clipCount = clipCount,
+            isDurak = false,
+            isDurakLanded = true
         )
     }
 
@@ -71,7 +91,8 @@ class BeadSampleSelector(
         key: String,
         impactSpeedNormalized: Float,
         clipCount: Int,
-        isDurak: Boolean
+        isDurak: Boolean,
+        isDurakLanded: Boolean
     ): Selection {
         require(clipCount > 0) { "clipCount must be positive" }
         val clipIndex = nextIndex(key, clipCount)
@@ -83,15 +104,19 @@ class BeadSampleSelector(
         } else {
             DEFAULT_IMPACT
         }
-        val baseVolume = if (isDurak) {
-            DURAK_MIN_BASE_VOLUME + DURAK_VOLUME_SPAN * impact
-        } else {
-            MIN_VOLUME + BEAD_VOLUME_SPAN * impact
+        val baseVolume = when {
+            isDurakLanded -> DURAK_LANDED_MIN_BASE_VOLUME + DURAK_LANDED_VOLUME_SPAN * impact
+            isDurak -> DURAK_MIN_BASE_VOLUME + DURAK_VOLUME_SPAN * impact
+            else -> MIN_VOLUME + BEAD_VOLUME_SPAN * impact
         }
         val variationDb = MIN_LEVEL_VARIATION_DB +
             random.nextFloat() * (MAX_LEVEL_VARIATION_DB - MIN_LEVEL_VARIATION_DB)
-        val volume = (baseVolume * 10f.pow(variationDb / 20f))
-            .coerceIn(MIN_VOLUME, MAX_VOLUME)
+        val rawVolume = baseVolume * 10f.pow(variationDb / 20f)
+        val volume = if (isDurakLanded) {
+            rawVolume.coerceIn(MIN_VOLUME, DURAK_LANDED_MAX_VOLUME)
+        } else {
+            rawVolume.coerceIn(MIN_VOLUME, MAX_VOLUME)
+        }
 
         return Selection(
             clipIndex = clipIndex,
@@ -141,6 +166,9 @@ class BeadSampleSelector(
         private const val BEAD_VOLUME_SPAN = 0.70f // 0.25 .. 0.95 before variation
         private const val DURAK_MIN_BASE_VOLUME = 0.80f
         private const val DURAK_VOLUME_SPAN = 0.18f // 0.80 .. 0.98 before variation
+        const val DURAK_LANDED_MIN_BASE_VOLUME = 0.36f
+        const val DURAK_LANDED_VOLUME_SPAN = 0.14f // 0.36 .. 0.50 before variation
+        const val DURAK_LANDED_MAX_VOLUME = 0.58f
         private const val MIN_LEVEL_VARIATION_DB = -1.0f
         private const val MAX_LEVEL_VARIATION_DB = 1.0f
     }

@@ -180,6 +180,18 @@ class TesbihViewModel(application: Application) : AndroidViewModel(application) 
     fun onPhysicsEvents(events: List<PhysicsEvent>) {
         if (events.isEmpty()) return
         for (event in events) {
+            if (event.kind == PhysicsEventKind.DURAK_LANDED) {
+                // The separator landed later than the bead: only a lighter
+                // secondary tick/click, never a counter or wear update.
+                val current = _uiState.value
+                if (current.soundEnabled) {
+                    soundEngine.playDurakLanded(event.impactSpeedNormalized)
+                }
+                if (current.hapticsEnabled) {
+                    hapticsEngine.playDurakLanded(event.impactSpeedNormalized)
+                }
+                continue
+            }
             if (event.kind != PhysicsEventKind.COUNT_CHANGED || event.delta == 0) {
                 continue
             }

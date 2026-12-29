@@ -137,64 +137,85 @@ private fun TesbihHome(
             .drawWithCache {
                 val w = size.width
                 val h = size.height
+                val strandOnRight = !state.leftHandMode
+                val litCenterX = w * (if (strandOnRight) 0.79f else 0.21f)
                 val base = Brush.verticalGradient(
-                    0.00f to palette.backgroundTop,
-                    0.52f to palette.background,
-                    1.00f to palette.backgroundBottom,
+                    0.00f to lerp(palette.backgroundTop, Color.Black, 0.34f),
+                    0.52f to lerp(palette.background, Color.Black, 0.30f),
+                    1.00f to lerp(palette.backgroundBottom, Color.Black, 0.24f),
                     startY = 0f,
                     endY = h,
                 )
-                // Warm radial spotlight centred on the strand / active gap.
-                val spotCenter = Offset(
-                    x = w * (if (state.leftHandMode) 0.21f else 0.79f),
-                    y = h * 0.47f,
-                )
-                val warmBase = Color(0xFF1C120A).copy(alpha = 0.30f)
-                val warmLight = lerp(palette.beadLight, Color(0xFFFFB86B), 0.50f)
-                val warmAccent = lerp(palette.accent, Color(0xFFFFC978), 0.45f)
+                // Dramatic light pouring in from the strand side (right by
+                // default, mirrored to the left in left-hand mode).
+                val glow = palette.atmosphereGlow
+                val warmLight = lerp(palette.beadLight, glow, 0.58f)
+                val warmAccent = lerp(palette.accent, glow, 0.52f)
                 val spotlight = Brush.radialGradient(
-                    0.00f to warmLight.copy(alpha = 0.17f),
-                    0.26f to warmAccent.copy(alpha = 0.085f),
-                    0.58f to palette.background.copy(alpha = 0.02f),
+                    0.00f to glow.copy(alpha = 0.26f),
+                    0.20f to warmAccent.copy(alpha = 0.16f),
+                    0.46f to warmLight.copy(alpha = 0.07f),
+                    0.72f to palette.background.copy(alpha = 0.015f),
                     1.00f to Color.Transparent,
-                    center = spotCenter,
-                    radius = maxOf(w, h) * 0.62f,
+                    center = Offset(litCenterX, h * 0.44f),
+                    radius = maxOf(w, h) * 0.74f,
                 )
-                // Softly darker text side so the spotlight reads as a focal pool.
-                val sideScrim = Brush.horizontalGradient(
-                    colors = if (state.leftHandMode) {
-                        listOf(
-                            Color.Transparent,
-                            Color.Transparent,
-                            Color.Black.copy(alpha = 0.14f),
-                            Color.Black.copy(alpha = 0.30f),
-                        )
-                    } else {
-                        listOf(
-                            Color.Black.copy(alpha = 0.30f),
-                            Color.Black.copy(alpha = 0.14f),
-                            Color.Transparent,
-                            Color.Transparent,
-                        )
-                    },
+                // Horizontal material light wash opening from the centre
+                // towards the strand side.
+                val lightWash = Brush.horizontalGradient(
+                    *(if (strandOnRight) arrayOf(
+                        0.00f to Color.Transparent,
+                        0.46f to Color.Transparent,
+                        0.64f to glow.copy(alpha = 0.055f),
+                        0.82f to glow.copy(alpha = 0.15f),
+                        1.00f to glow.copy(alpha = 0.24f),
+                    ) else arrayOf(
+                        0.00f to glow.copy(alpha = 0.24f),
+                        0.18f to glow.copy(alpha = 0.15f),
+                        0.36f to glow.copy(alpha = 0.055f),
+                        0.54f to Color.Transparent,
+                        1.00f to Color.Transparent,
+                    )),
+                    startX = 0f,
+                    endX = w,
+                )
+                // Heavy, near-black gloomy scrim over the control side
+                // (counts, zikir, buttons). Mirrors with left-hand mode.
+                val shadow = palette.atmosphereShadow
+                val darkScrim = Brush.horizontalGradient(
+                    *(if (strandOnRight) arrayOf(
+                        0.00f to shadow.copy(alpha = 0.94f),
+                        0.36f to shadow.copy(alpha = 0.84f),
+                        0.58f to shadow.copy(alpha = 0.60f),
+                        0.70f to shadow.copy(alpha = 0.18f),
+                        0.84f to Color.Transparent,
+                        1.00f to Color.Transparent,
+                    ) else arrayOf(
+                        0.00f to Color.Transparent,
+                        0.16f to Color.Transparent,
+                        0.30f to shadow.copy(alpha = 0.18f),
+                        0.42f to shadow.copy(alpha = 0.60f),
+                        0.64f to shadow.copy(alpha = 0.84f),
+                        1.00f to shadow.copy(alpha = 0.94f),
+                    )),
                     startX = 0f,
                     endX = w,
                 )
                 val vignette = Brush.verticalGradient(
-                    0.00f to Color.Black.copy(alpha = 0.42f),
-                    0.15f to Color.Black.copy(alpha = 0.11f),
-                    0.32f to Color.Transparent,
-                    0.70f to Color.Transparent,
-                    0.86f to Color.Black.copy(alpha = 0.12f),
-                    1.00f to Color.Black.copy(alpha = 0.46f),
+                    0.00f to Color.Black.copy(alpha = 0.52f),
+                    0.14f to Color.Black.copy(alpha = 0.16f),
+                    0.30f to Color.Transparent,
+                    0.72f to Color.Transparent,
+                    0.88f to Color.Black.copy(alpha = 0.18f),
+                    1.00f to Color.Black.copy(alpha = 0.56f),
                     startY = 0f,
                     endY = h,
                 )
                 onDrawBehind {
                     drawRect(base)
-                    drawRect(warmBase)
                     drawRect(spotlight)
-                    drawRect(sideScrim)
+                    drawRect(lightWash)
+                    drawRect(darkScrim)
                     drawRect(vignette)
                 }
             },
@@ -241,6 +262,7 @@ private fun TesbihHome(
                     wearAlgorithmVersion = state.wearAlgorithmVersion,
                     onPhysicsEvents = onEvents,
                     onInteraction = touch,
+                    lightFromRight = !state.leftHandMode,
                     modifier = modifier,
                 )
             }
@@ -327,6 +349,7 @@ private fun TesbihStrandPane(
     wearAlgorithmVersion: Int,
     onPhysicsEvents: (List<PhysicsEvent>) -> Unit,
     onInteraction: () -> Unit,
+    lightFromRight: Boolean,
     modifier: Modifier = Modifier,
 ) {
     Box(
@@ -347,6 +370,7 @@ private fun TesbihStrandPane(
             wearStage = wearStage,
             wearSeed = wearSeed,
             wearAlgorithmVersion = wearAlgorithmVersion,
+            lightFromRight = lightFromRight,
             modifier = Modifier.fillMaxSize(),
         )
     }

@@ -77,6 +77,10 @@ data class TesbihPalette(
     val durakGroove: Color,
     // Bottom sheet scrim
     val scrim: Color = Color(0xFF000000),
+    // Directional atmosphere: deep shadow on the control side, material-tinted
+    // light bloom on the strand side. Never used behind body text directly.
+    val atmosphereShadow: Color = Color(0xFF040302),
+    val atmosphereGlow: Color = Color(0xFFFFC27A),
 )
 
 // 1) Sıkma Kehribar — warm honey/cognac amber on a deep walnut/anthracite backdrop.
@@ -116,6 +120,8 @@ private val KehribarPalette = TesbihPalette(
     durakLight = Color(0xFFFFE3A6),
     durakGroove = Color(0xFF4A300B),
     scrim = Color(0xFF050302),
+    atmosphereShadow = Color(0xFF040201),
+    atmosphereGlow = Color(0xFFFFB65C),
 )
 
 // 2) Doğal İnci — warm ivory pearl on a deep ebony backdrop with warm gold durak.
@@ -155,6 +161,8 @@ private val InciPalette = TesbihPalette(
     durakLight = Color(0xFFFFE7B2),
     durakGroove = Color(0xFF47320D),
     scrim = Color(0xFF050403),
+    atmosphereShadow = Color(0xFF050403),
+    atmosphereGlow = Color(0xFFFFDFA0),
 )
 
 // 3) Oltu Taşı — glossy jet-black stone on a night-slate backdrop with silver durak.
@@ -194,6 +202,8 @@ private val OltuPalette = TesbihPalette(
     durakLight = Color(0xFFF5F9FD),
     durakGroove = Color(0xFF343C47),
     scrim = Color(0xFF020305),
+    atmosphereShadow = Color(0xFF020305),
+    atmosphereGlow = Color(0xFFBED0E6),
 )
 
 // 4) Kuka Ağacı — warm chestnut wood grain on a deep juniper backdrop with bronze durak.
@@ -233,6 +243,8 @@ private val KukaPalette = TesbihPalette(
     durakLight = Color(0xFFEDC088),
     durakGroove = Color(0xFF40260E),
     scrim = Color(0xFF040503),
+    atmosphereShadow = Color(0xFF030402),
+    atmosphereGlow = Color(0xFFF0B478),
 )
 
 // 5) Zümrüt Yeşim — deep jade green on a dark graphite backdrop with antique gold durak.
@@ -272,6 +284,8 @@ private val YesimPalette = TesbihPalette(
     durakLight = Color(0xFFF2DCA4),
     durakGroove = Color(0xFF463716),
     scrim = Color(0xFF030403),
+    atmosphereShadow = Color(0xFF020403),
+    atmosphereGlow = Color(0xFFB8E6C9),
 )
 
 /** Returns the immutable palette for [material]. */
