@@ -20,10 +20,11 @@ data class PhysicsEvent(
 data class InFlightBead(
     val id: Long,
     val direction: Int, // +1 asagi, -1 yukari
-    val progress: Float, // 0f -> 1f (yonu `direction` verir)
+    val progress: Float, // startProgress -> 1f (yonu `direction` verir)
     val velocity: Float, // gap/sn
     val beadNumber: Int, // gorsel damar/ton deterministik indeksi
-    val hasDurakAfter: Boolean // 33/66/99 durak halkasini bu tane tasir mi?
+    val hasDurakAfter: Boolean, // 33/66/99 durak halkasini bu tane tasir mi?
+    val startProgress: Float = 0f // tane ucusa basladigi ilerleme (0f..0.98f)
 )
 
 data class PhysicsSnapshot(
@@ -45,8 +46,10 @@ data class PhysicsSnapshot(
  * Coordinates:
  *  - dragProgress: -1f..1f, positive means pulling downward (+1 bead),
  *    negative means pushing upward (-1 bead).
- *  - In-flight beads travel from progress 0f to 1f, with `direction` giving
+ *  - In-flight beads travel from `startProgress` to 1f, with `direction` giving
  *    the sign of the movement. `velocity` is a positive speed in gap/second.
+ *  - Flying beads accelerate along the gap instead of sliding at a constant
+ *    speed, so the impact speed is the accelerated speed at collision time.
  */
 class TesbihPhysicsEngine {
 
@@ -56,8 +59,9 @@ class TesbihPhysicsEngine {
         const val MIN_FLING_VELOCITY = 2.2f
         const val MAX_DT_SEC = 0.032f
         const val DURAK_INTERVAL = 33
-        const val MIN_RECOIL_DP = 2f
-        const val MAX_RECOIL_DP = 6f
+        const val MIN_RECOIL_DP = 1.8f
+        const val MAX_RECOIL_DP = 5.5f
+        const val ACCEL_GAP_PER_SEC2 = 16.5f
 
         private const val MAX_DRAG = 1f
         private const val ZERO_STATE_UPWARD_RESISTANCE = -0.18f
@@ -67,13 +71,15 @@ class TesbihPhysicsEngine {
         private const val TAP_SPAWN_VELOCITY = 7.0f
         private const val MIN_SPAWN_VELOCITY = MIN_FLING_VELOCITY
         private const val MAX_SPAWN_VELOCITY = 24.0f
-        private const val MAX_IMPACT_VELOCITY = 12.0f
+        private const val MAX_FLIGHT_VELOCITY = 36.0f
+        private const val MAX_IMPACT_VELOCITY = 20.0f
         private const val BEAD_DIAMETER_PROGRESS = 1f / GAP_TO_DIAMETER_RATIO
+        private const val MAX_START_PROGRESS = 0.98f
 
         private const val SNAP_SPRING_K = 260f
         private const val SNAP_SPRING_C = 32f
-        private const val RECOIL_SPRING_K = 900f
-        private const val RECOIL_SPRING_C = 26f
+        private const val RECOIL_SPRING_K = 1200f
+        private const val RECOIL_SPRING_C = 42f
         private const val SETTLE_EPSILON = 0.0005f
     }
 
@@ -105,7 +111,8 @@ class TesbihPhysicsEngine {
         var progress: Float,
         var speed: Float,
         val beadNumber: Int,
-        val hasDurakAfter: Boolean
+        val hasDurakAfter: Boolean,
+        val startProgress: Float
     )
 
     fun configure(counter: Int, completedRounds: Int, target: Int?) {
@@ -200,7 +207,12 @@ class TesbihPhysicsEngine {
             } else {
                 BASE_SPAWN_VELOCITY
             }
-            spawnBead(direction = pullDir, speed = speed.coerceIn(MIN_SPAWN_VELOCITY, MAX_SPAWN_VELOCITY))
+            val startProgress = absProgress.coerceIn(0f, MAX_START_PROGRESS)
+            spawnBead(
+                direction = pullDir,
+                speed = speed.coerceIn(MIN_SPAWN_VELOCITY, MAX_SPAWN_VELOCITY),
+                startProgress = startProgress
+            )
             dragProgress = 0f
         } else {
             dragProgress = progress
@@ -229,7 +241,7 @@ class TesbihPhysicsEngine {
 
     /** Queues one +1 bead immediately (tap-to-advance). */
     fun triggerTapAdvance() {
-        spawnBead(direction = 1, speed = TAP_SPAWN_VELOCITY)
+        spawnBead(direction = 1, speed = TAP_SPAWN_VELOCITY, startProgress = 0f)
     }
 
     /**
@@ -274,7 +286,8 @@ class TesbihPhysicsEngine {
                     progress = bead.progress.coerceIn(0f, 1f),
                     velocity = bead.speed,
                     beadNumber = bead.beadNumber,
-                    hasDurakAfter = bead.hasDurakAfter
+                    hasDurakAfter = bead.hasDurakAfter,
+                    startProgress = bead.startProgress
                 )
             },
             upperRecoilDp = upperRecoilDp,
@@ -298,16 +311,18 @@ class TesbihPhysicsEngine {
 
     private fun isAtZeroBoundary(): Boolean = counter <= 0 && completedRounds <= 0
 
-    private fun spawnBead(direction: Int, speed: Float) {
+    private fun spawnBead(direction: Int, speed: Float, startProgress: Float) {
         val beadNumber = computeBeadNumber(direction)
+        val start = startProgress.coerceIn(0f, MAX_START_PROGRESS)
         inFlight.add(
             FlyingBead(
                 id = nextBeadId++,
                 direction = direction,
-                progress = 0f,
+                progress = start,
                 speed = speed.coerceIn(MIN_SPAWN_VELOCITY, MAX_SPAWN_VELOCITY),
                 beadNumber = beadNumber,
-                hasDurakAfter = shouldShowDurakAfter(beadNumber)
+                hasDurakAfter = shouldShowDurakAfter(beadNumber),
+                startProgress = start
             )
         )
     }
@@ -365,11 +380,13 @@ class TesbihPhysicsEngine {
             }
         }
 
-        // 3) In-flight beads travel from 0 to 1 along their direction.
+        // 3) In-flight beads accelerate from startProgress to 1 along their
+        //    direction. Semi-implicit Euler: accelerate first, then advance.
         if (inFlight.isEmpty()) return
         var i = 0
         while (i < inFlight.size) {
             val bead = inFlight[i]
+            bead.speed = min(bead.speed + ACCEL_GAP_PER_SEC2 * subDt, MAX_FLIGHT_VELOCITY)
             bead.progress += bead.speed * subDt
             i++
         }

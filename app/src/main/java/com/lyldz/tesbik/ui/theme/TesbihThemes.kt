@@ -15,12 +15,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
@@ -440,14 +437,18 @@ fun TesbihBeadSwatch(
                 radius = r,
                 center = Offset(cx, cy),
             )
-            drawArc(
-                color = palette.beadRim.copy(alpha = 0.55f),
-                startAngle = 25f,
-                sweepAngle = 110f,
-                useCenter = false,
-                topLeft = Offset(cx - r * 0.93f, cy - r * 0.93f),
-                size = Size(r * 1.86f, r * 1.86f),
-                style = Stroke(width = r * 0.07f, cap = StrokeCap.Round),
+            // soft reflected rim glow on the shadow side (no hard arc)
+            drawCircle(
+                brush = Brush.radialGradient(
+                    0f to palette.beadRim.copy(alpha = 0.32f * palette.specularStrength),
+                    0.4f to palette.beadRim.copy(alpha = 0.16f * palette.specularStrength),
+                    0.72f to palette.beadRim.copy(alpha = 0.05f * palette.specularStrength),
+                    1f to Color.Transparent,
+                    center = Offset(cx + r * 0.48f, cy + r * 0.50f),
+                    radius = r * 0.66f,
+                ),
+                radius = r * 0.66f,
+                center = Offset(cx + r * 0.48f, cy + r * 0.50f),
             )
         }
     }

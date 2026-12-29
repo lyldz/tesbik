@@ -118,20 +118,21 @@ fun HoldToResetButton(
         label = "holdResetPressScale",
     )
 
-    val shape = RoundedCornerShape(14.dp)
+    val shape = RoundedCornerShape(12.dp)
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .height(52.dp)
+            .height(48.dp)
             .graphicsLayer {
                 scaleX = pressScale
                 scaleY = pressScale
             }
             .clip(shape)
-            .background(palette.surface)
+            .background(palette.surface.copy(alpha = 0.78f))
             .border(
-                width = if (pressed) 1.5.dp else 1.dp,
-                color = if (pressed) palette.accent else palette.outlineStrong,
+                width = 1.dp,
+                color = if (pressed) palette.outline.copy(alpha = 0.95f)
+                else palette.outline.copy(alpha = 0.65f),
                 shape = shape,
             )
             .semantics {
@@ -156,14 +157,14 @@ fun HoldToResetButton(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = androidx.compose.foundation.layout.Arrangement.Center,
     ) {
-        Box(modifier = Modifier.size(30.dp), contentAlignment = Alignment.Center) {
+        Box(modifier = Modifier.size(28.dp), contentAlignment = Alignment.Center) {
             Canvas(modifier = Modifier.matchParentSize()) {
-                val ringWidth = 2.6.dp.toPx()
+                val ringWidth = 2.2.dp.toPx()
                 val inset = ringWidth / 2f + 0.6.dp.toPx()
                 val arcSize = Size(size.width - inset * 2f, size.height - inset * 2f)
                 val topLeft = Offset(inset, inset)
                 drawArc(
-                    color = palette.outlineStrong,
+                    color = palette.outline.copy(alpha = 0.85f),
                     startAngle = -90f,
                     sweepAngle = 360f,
                     useCenter = false,
@@ -186,16 +187,16 @@ fun HoldToResetButton(
             }
             TesbihGlyphIcon(
                 glyph = TesbihGlyph.Reset,
-                tint = if (pressed) palette.accent else palette.textPrimary,
-                modifier = Modifier.size(15.dp),
-                strokeWidth = 2.2.dp,
+                tint = palette.textPrimary,
+                modifier = Modifier.size(14.dp),
+                strokeWidth = 2.1.dp,
             )
         }
         Spacer(modifier = Modifier.width(8.dp))
         Text(
             text = "Sıfırla",
             style = TextStyle(
-                fontSize = 17.sp,
+                fontSize = 16.sp,
                 lineHeight = 22.sp,
                 fontWeight = FontWeight.SemiBold,
                 color = palette.textPrimary,
