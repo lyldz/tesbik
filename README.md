@@ -15,9 +15,13 @@ Yeni etiketli sürümlerde APK ile birlikte `app-release.apk.sha256` doğrulama 
 - 33 / 99 / 100 modları; 100 modunda 33 / 66 / 99 durak halkaları
 - 6 hazır zikir (Estağfirullah, Sübhanallah, Elhamdülillah, Allahu Ekber, Salavat, Lâ ilâhe illallah) ve özel zikir ekleme/silme
 - Arapça hat (varsayılan açık, ayarlardan kapatılabilir)
-- Kuru tık-tak ses ve titreşim geri bildirimi
+- 5 malzeme + durak için CC0 gerçek kayıt tabanlı tık-tak sesler ve titreşim geri bildirimi
 - Hedef tamamlanınca durak titreşimiyle yeni tura geçiş ve günlük toplam
 - Tamamen çevrimdışı çalışma
+
+## Sesler
+
+Tüm sesler (`app/src/main/res/raw/`, 43 mono OGG klip) **CC0 (Creative Commons 0)** lisanslı gerçek Freesound kayıtlarından üretilir: her malzeme için 8 farklı tekil darbe, 33/66/99 durak ve tur geçişi için 3 metal vurgu. Oynatma `SoundPool` (`maxStreams = 4`, normal tık `priority = 1`, durak `priority = 2`) ile yapılır; `BeadSampleSelector` her sette karıştırılmış sıra (peş peşe aynı klip yok), ±%2 perde ve hıza bağlı ses seviyesi uygular. Kaynak URL'leri, CC0 doğrulaması, işleme kuralları ve klip ölçümleri [SOUNDS_SOURCES.md](SOUNDS_SOURCES.md) dosyasındadır; ham Freesound önizlemeleri repoya eklenmez, `tools/process_real_sounds.py` ile yeniden üretilebilir. Kaynaklar gerçek CC0 malzeme/Foley yer tutucularıdır; istenirse aynı dosya adlarıyla gerçek tesbih kayıtlarıyla değiştirilebilir.
 
 ## Gizlilik
 
@@ -31,7 +35,7 @@ Gereksinimler: JDK 17 ve Android SDK (API 35).
 ./gradlew testDebugUnitTest lintDebug assembleDebug
 ```
 
-- Birim testleri: `app/src/test/java/com/lyldz/tesbik/physics/TesbihPhysicsEngineTest.kt`
+- Birim testleri: `app/src/test/java/com/lyldz/tesbik/physics/TesbihPhysicsEngineTest.kt`, `app/src/test/java/com/lyldz/tesbik/audio/BeadSampleSelectorTest.kt`
 - Debug APK: `app/build/outputs/apk/debug/app-debug.apk`
 - CI: `.github/workflows/ci.yml` her dal ve PR'da test, lint ve debug derlemesini çalıştırır.
 - Release: `v*` etiketiyle `.github/workflows/release.yml` imzalı R8 APK ve `.sha256` özetini yayınlar; imza bilgileri GitHub Secrets'tan gelir.
