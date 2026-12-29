@@ -35,7 +35,7 @@ class TesbihViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     private val preferences = TesbihPreferences(application)
-    private val soundEngine = TesbihSoundEngine()
+    private val soundEngine = TesbihSoundEngine(application)
     private val hapticsEngine = TesbihHapticsEngine(application)
 
     val physicsEngine: TesbihPhysicsEngine = TesbihPhysicsEngine()
