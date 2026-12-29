@@ -61,16 +61,33 @@ data class WearMark(
 /**
  * Pure Kotlin visual wear model for the tesbih beads.
  *
- * Wear progresses one stage every [STAGE_STEP] accepted lifetime counts up to
- * [MAX_STAGE] stages. Each stage adds one deterministic mark per bead; earlier
- * marks are generated from their own stage seed, so adding a new stage appends
- * to the pattern and never moves or reshapes an existing mark.
+ * Wear is aged per bead from the material's permanent lifetime count:
+ *  - The first mark appears at a deterministic per-bead threshold
+ *    `t1(bead) = FIRST_MARK_MIN_COUNT + FIRST_MARK_SPREAD_COUNT * u^3`
+ *    where `u` is derived from the material seed and the bead index. Marks
+ *    therefore trickle in from count 100 and every bead has its first mark by
+ *    count 1100 (certainly by 1234).
+ *  - Later stages are nominally spaced by [STAGE_STEP] (1234) counts, so
+ *    stage 2 lands around 2468 and stage k around 1234 * k, capped at
+ *    [MAX_STAGE]. Per-bead 100-count windows with low probability
+ *    ([STAGE_ROLL_PROBABILITY], ~12%) pull each stage boundary 100 counts
+ *    earlier, giving each bead its own stepped timing while guaranteeing
+ *    `stage(2468) >= 2` and `stage(37020) == 30` for every bead.
+ * Each stage adds one deterministic mark per bead; earlier marks are generated
+ * from their own stage seed, so adding a new stage appends to the pattern and
+ * never moves or reshapes an existing mark.
  */
 object BeadWearModel {
-    const val STAGE_STEP = 333
+    const val STAGE_STEP = 1234
     const val MAX_STAGE = 30
     const val MAX_COEFFICIENT_SUM = 58.5
     const val WEAR_ALGORITHM_VERSION = 1
+
+    const val FIRST_MARK_MIN_COUNT = 100L
+    const val FIRST_MARK_SPREAD_COUNT = 1000L
+    const val STAGE_ROLL_STEP = 100L
+    const val STAGE_ROLL_WINDOW = 4
+    const val STAGE_ROLL_PROBABILITY = 0.12f
 
     const val MIN_DURABILITY = 0.7f
     const val MAX_DURABILITY = 1.3f
@@ -84,12 +101,55 @@ object BeadWearModel {
     private const val MIX_1 = -4658895280553007687L // 0xBF58476D1CE4E5B9
     private const val MIX_2 = -7723592293110705685L // 0x94D049BB133111EB
     private const val SEED_SALT = -3917507543627184683L // 0xC9B0F2A5B1D3E4F5
+    private const val FIRST_MARK_SALT = 0x51ED270B3A1F4C6DL
+    private const val STAGE_ROLL_SALT = 0x2C7A1D4E9B3F6051L
 
-    /** Stage index for a lifetime count, clamped to [0, MAX_STAGE]. */
-    fun stageFor(lifetimeTotal: Long): Int {
+    /**
+     * Deterministic per-bead first-mark threshold in counts:
+     * `100 + 1000 * u^3` with `u` in [0, 1) derived from the material seed and
+     * bead index. Always in 100..1100.
+     */
+    fun firstMarkThreshold(materialSeed: Long, beadId: Int): Long {
+        val u = unitFor(materialSeed, beadId, FIRST_MARK_SALT).toDouble()
+        val cube = u * u * u
+        val spread = (FIRST_MARK_SPREAD_COUNT * cube)
+            .toLong()
+            .coerceIn(0L, FIRST_MARK_SPREAD_COUNT - 1L)
+        return FIRST_MARK_MIN_COUNT + spread
+    }
+
+    /**
+     * Threshold for [stageIndex] of a single bead. Stage 1 uses the per-bead
+     * cubic distribution; stages >= 2 sit at `1234 * k` minus zero to four
+     * deterministic 100-count early pulls (each with ~12% probability).
+     */
+    fun stageThreshold(materialSeed: Long, beadId: Int, stageIndex: Int): Long {
+        if (stageIndex <= 0) return 0L
+        if (stageIndex == 1) return firstMarkThreshold(materialSeed, beadId)
+        val stage = stageIndex.coerceAtMost(MAX_STAGE)
+        val nominal = STAGE_STEP.toLong() * stage
+        val earlyPulls = earlyStagePulls(materialSeed, beadId, stage)
+        return nominal - STAGE_ROLL_STEP * earlyPulls
+    }
+
+    /**
+     * Per-bead wear stage for a lifetime count, clamped to [0, MAX_STAGE].
+     * Different beads cross their thresholds at different counts, so a strand
+     * never wears in lockstep.
+     */
+    fun stageForBead(lifetimeTotal: Long, materialSeed: Long, beadId: Int): Int {
         if (lifetimeTotal <= 0L) return 0
-        val stage = lifetimeTotal / STAGE_STEP
-        return if (stage >= MAX_STAGE) MAX_STAGE else stage.toInt()
+        if (lifetimeTotal < firstMarkThreshold(materialSeed, beadId)) return 0
+        var stage = 1
+        val upper = minOf(MAX_STAGE, (lifetimeTotal / STAGE_STEP).toInt() + 1)
+        for (candidate in 2..upper) {
+            if (lifetimeTotal >= stageThreshold(materialSeed, beadId, candidate)) {
+                stage = candidate
+            } else {
+                break
+            }
+        }
+        return stage
     }
 
     /** Marginal coefficient added by stage [k] (0 for k <= 0). */
@@ -109,9 +169,37 @@ object BeadWearModel {
             .toFloat()
             .coerceIn(0f, 1f)
 
-    /** Normalized 0..1 wear for a lifetime count. */
-    fun normalizedWear(lifetimeTotal: Long): Float =
-        normalizedWearForStage(stageFor(lifetimeTotal))
+    /** Normalized 0..1 wear for one bead's stage at a lifetime count. */
+    fun normalizedWearForBead(
+        lifetimeTotal: Long,
+        materialSeed: Long,
+        beadId: Int
+    ): Float = normalizedWearForStage(stageForBead(lifetimeTotal, materialSeed, beadId))
+
+    private fun earlyStagePulls(materialSeed: Long, beadId: Int, stageIndex: Int): Int {
+        var early = 0
+        for (window in 0 until STAGE_ROLL_WINDOW) {
+            val salt = STAGE_ROLL_SALT +
+                stageIndex.toLong() * 1009L +
+                window.toLong() * 97L
+            if (unitFor(materialSeed, beadId, salt) < STAGE_ROLL_PROBABILITY) {
+                early++
+            }
+        }
+        return early
+    }
+
+    private fun unitFor(materialSeed: Long, beadId: Int, salt: Long): Float {
+        val mixed = mix64(
+            materialSeed +
+                beadId.toLong() * GAMMA +
+                SEED_SALT +
+                salt
+        )
+        return ((mixed ushr 11).toDouble() / 9007199254740992.0)
+            .toFloat()
+            .coerceIn(0f, 1f)
+    }
 
     /**
      * Per-bead durability in [0.7, 1.3], deterministic from the material seed
@@ -149,7 +237,7 @@ object BeadWearModel {
         materialSeed: Long,
         beadId: Int
     ): Float = effectiveWear(
-        normalizedWear(lifetimeTotal),
+        normalizedWearForBead(lifetimeTotal, materialSeed, beadId),
         beadDurability(materialSeed, beadId)
     )
 

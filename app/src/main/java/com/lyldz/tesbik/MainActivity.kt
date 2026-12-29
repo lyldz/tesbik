@@ -31,7 +31,6 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.lyldz.tesbik.data.TesbihUiState
-import com.lyldz.tesbik.domain.BeadWearModel
 import com.lyldz.tesbik.physics.PhysicsEvent
 import com.lyldz.tesbik.ui.canvas.BEAD_DIAMETER_SCREEN_FRACTION
 import com.lyldz.tesbik.ui.canvas.BEAD_HEIGHT_SCREEN_FRACTION
@@ -257,7 +256,7 @@ private fun TesbihHome(
                     gapPx = gapPx,
                     tapToAdvanceEnabled = state.tapToAdvanceEnabled,
                     wearEnabled = state.wearEnabled,
-                    wearStage = BeadWearModel.stageFor(activeLifetime),
+                    wearLifetime = activeLifetime,
                     wearSeed = state.wearCounters.seed(state.material),
                     wearAlgorithmVersion = state.wearAlgorithmVersion,
                     onPhysicsEvents = onEvents,
@@ -344,7 +343,7 @@ private fun TesbihStrandPane(
     gapPx: Float,
     tapToAdvanceEnabled: Boolean,
     wearEnabled: Boolean,
-    wearStage: Int,
+    wearLifetime: Long,
     wearSeed: Long,
     wearAlgorithmVersion: Int,
     onPhysicsEvents: (List<PhysicsEvent>) -> Unit,
@@ -367,7 +366,7 @@ private fun TesbihStrandPane(
             beadDiameterPx = beadDiameterPx,
             onPhysicsEvents = onPhysicsEvents,
             wearEnabled = wearEnabled,
-            wearStage = wearStage,
+            wearLifetime = wearLifetime,
             wearSeed = wearSeed,
             wearAlgorithmVersion = wearAlgorithmVersion,
             lightFromRight = lightFromRight,

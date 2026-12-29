@@ -48,6 +48,7 @@ class TesbihDurakPhysicsTest {
             Triple(33, 32, 33),
             Triple(99, 32, 33),
             Triple(99, 65, 66),
+            Triple(99, 98, 99),
             Triple(100, 32, 33),
             Triple(100, 65, 66),
             Triple(100, 98, 99)
@@ -241,15 +242,49 @@ class TesbihDurakPhysicsTest {
             assertEquals("durak $expected lower stack", DurakStack.LOWER, state.stack)
             assertTrue("durak $expected landed", state.landed)
         }
-        // Plain 99 mode has only the 33/66 separators (99 is round completion).
+        // 99 mode keeps 33/66 divider disks and adds a non-visual 99 seam for
+        // the non-counted big imame.
         engine.configure(0, 0, 99)
-        assertEquals(listOf(33, 66), engine.snapshot.duraks.map { it.beadNumber })
+        assertEquals(listOf(33, 66, 99), engine.snapshot.duraks.map { it.beadNumber })
+        assertTrue(
+            "99 seam is the imame seam, not a small divider disk",
+            engine.snapshot.duraks.first { it.beadNumber == 99 }.hasVisual.not()
+        )
         engine.configure(0, 0, 33)
         assertEquals(listOf(33), engine.snapshot.duraks.map { it.beadNumber })
         engine.configure(0, 0, 100)
         assertEquals(listOf(33, 66, 99), engine.snapshot.duraks.map { it.beadNumber })
         engine.configure(0, 0, null)
         assertTrue(engine.snapshot.duraks.isEmpty())
+    }
+
+    @Test
+    fun mode99LandingAt99EmitsDurakLandedAfterCountWhileImameIsNonCounted() {
+        val engine = TesbihPhysicsEngine()
+        engine.configure(98, 0, 99)
+        engine.triggerTapAdvance()
+        val events = ArrayList<PhysicsEvent>()
+        var elapsed = 0f
+        val dt = 1f / 120f
+        while (elapsed < 2.5f) {
+            events += engine.step(dt)
+            elapsed += dt
+        }
+        val counts = events.filter { it.kind == PhysicsEventKind.COUNT_CHANGED }
+        val landings = events.filter { it.kind == PhysicsEventKind.DURAK_LANDED }
+        assertEquals(1, counts.size)
+        assertEquals(99, counts.single().newCounter)
+        assertEquals(1, landings.size)
+        assertTrue(
+            "durak landing must follow the 99 bead collision",
+            events.indexOf(landings.single()) > events.indexOf(counts.single())
+        )
+        val state = durak(engine, 99)!!
+        assertEquals(DurakPhase.SEATED, state.phase)
+        assertEquals(DurakStack.LOWER, state.stack)
+        assertTrue(state.landed)
+        assertEquals(99, engine.snapshot.counter)
+        assertEquals(0, engine.snapshot.completedRounds)
     }
 
     @Test
@@ -396,7 +431,8 @@ class TesbihDurakPhysicsTest {
             afterReset.none { it.kind == PhysicsEventKind.DURAK_LANDED }
         )
 
-        // Mode transition 100 -> 99 mid-fall clears the 99 marker/drop.
+        // Mode transition 100 -> 99 mid-fall clears the 99 marker/drop. 99 mode
+        // keeps the 99 seam too (for the non-counted imame), but starts fresh.
         engine.configure(98, 0, 100)
         engine.triggerTapAdvance()
         stepUntil(engine, 2f) { events ->
@@ -405,7 +441,7 @@ class TesbihDurakPhysicsTest {
         assertEquals(DurakPhase.FALLING, durak(engine, 99)!!.phase)
 
         engine.setTarget(99)
-        assertEquals(listOf(33, 66), engine.snapshot.duraks.map { it.beadNumber })
+        assertEquals(listOf(33, 66, 99), engine.snapshot.duraks.map { it.beadNumber })
         assertTrue(
             "mode change clears the old fall",
             engine.snapshot.duraks.none {

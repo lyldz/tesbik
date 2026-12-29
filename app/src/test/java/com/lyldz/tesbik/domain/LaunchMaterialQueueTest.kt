@@ -60,4 +60,22 @@ class LaunchMaterialQueueTest {
             queue.materialForDelta(1, BeadMaterial.YESIM)
         )
     }
+
+    @Test
+    fun discardFirstConsumesNonCountedImameLaunchTag() {
+        val queue = LaunchMaterialQueue()
+        queue.enqueue(BeadMaterial.KEHRIBAR)
+        queue.enqueue(BeadMaterial.KUKA)
+        // The 99 mode imame pass is a forward launch but has delta 0; its tag
+        // is dropped so the next real bead still gets its own material.
+        queue.discardFirst()
+        assertEquals(1, queue.size)
+        assertEquals(
+            BeadMaterial.KUKA,
+            queue.materialForDelta(1, BeadMaterial.YESIM)
+        )
+        assertEquals(0, queue.size)
+        queue.discardFirst()
+        assertEquals(0, queue.size)
+    }
 }

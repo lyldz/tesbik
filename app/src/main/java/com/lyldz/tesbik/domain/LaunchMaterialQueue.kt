@@ -21,6 +21,15 @@ class LaunchMaterialQueue {
         materials.clear()
     }
 
+    /**
+     * Drops the oldest pending forward tag without crediting a count. Used by
+     * the 99 mode imame pass, which is physically a forward bead launch but
+     * never increments the counter or lifetime wear.
+     */
+    fun discardFirst() {
+        materials.removeFirstOrNull()
+    }
+
     fun materialForDelta(delta: Int, fallback: BeadMaterial): BeadMaterial {
         if (delta > 0) {
             return materials.removeFirstOrNull() ?: fallback

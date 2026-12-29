@@ -5,6 +5,14 @@ package com.lyldz.tesbik.domain
  * indicators. It keeps the 99+1 imame indexing, the 33/66 divider seams and
  * the 1..100 checkpoint states in one testable place, independent of Android
  * rendering or the physics engine.
+ *
+ * Round layouts:
+ *  - 33 mode: 33 counted beads, with a small divider disk after bead 33.
+ *  - 99 mode: 99 counted beads + 1 non-counted imame at position 100. The
+ *    imame is a strand slot after bead 99; passing it completes the round
+ *    without incrementing the bead counter.
+ *  - 100 mode: 99 counted beads + 1 counted imame at position 100.
+ *  - Serbest: unlimited counted beads, no separators.
  */
 data class RoundCheckpoints(
     val blocks: Int,
@@ -34,28 +42,56 @@ object TesbihRoundModel {
     const val DIVIDER_AFTER_SECOND = 66
 
     /**
-     * True only for the maximum (100) mode's position 100. Positions 1..99
-     * are ordinary beads, position 100 is the single imame, so one round has
-     * 99 beads + 1 imame = 100 total positions.
+     * True when the round layout carries a big imame slot after the 99 beads.
+     * Both the 99 mode (imame is not counted) and the 100 mode (imame is
+     * counted as position 100) have the imame at [IMAME_POSITION].
+     */
+    fun hasImameSlot(target: Int?): Boolean =
+        target == MAX_BEADS || target == IMAME_POSITION
+
+    /**
+     * True for position 100 of the 99 and 100 modes. Positions 1..99 are
+     * ordinary beads in both layouts.
      */
     fun isImamePosition(target: Int?, position: Int): Boolean =
-        target == IMAME_POSITION && position == IMAME_POSITION
+        hasImameSlot(target) && position == IMAME_POSITION
 
-    /** Number of ordinary beads in a round (100 mode has 99 beads + imame). */
-    fun beadCountForTarget(target: Int?): Int? = when {
+    /**
+     * True only in the maximum (100) mode, where passing the imame also counts
+     * as position 100. In 99 mode the imame is a non-counted separator: it
+     * closes the round without adding a count.
+     */
+    fun isImameCounted(target: Int?): Boolean = target == IMAME_POSITION
+
+    /**
+     * Number of strand slots in one round cycle. The 99 mode cycles through
+     * 1..99 beads plus the imame at 100, exactly like the 100 mode layout, so
+     * the imame is always visible right after bead 99.
+     */
+    fun strandCycleForTarget(target: Int?): Int? = when {
         target == null || target <= 0 -> null
-        target == IMAME_POSITION -> MAX_BEADS
+        hasImameSlot(target) -> IMAME_POSITION
         else -> target
     }
 
-    /** Number of counted positions in a round (100 mode includes the imame). */
+    /** Number of ordinary counted beads in a round (99/100 have 99 beads). */
+    fun beadCountForTarget(target: Int?): Int? = when {
+        target == null || target <= 0 -> null
+        hasImameSlot(target) -> MAX_BEADS
+        else -> target
+    }
+
+    /**
+     * Number of counted positions in a round. The 100 mode counts the imame as
+     * position 100; the 99 mode imame is not counted.
+     */
     fun positionCountForTarget(target: Int?): Int? =
         target?.takeIf { it > 0 }
 
     /**
      * Divider disks (pul / nisane) are threaded directly on the cord after
-     * bead 33 and bead 66 only. Position 99 in the 100 mode is followed by
-     * the imame, not by a divider disk.
+     * bead 33 and bead 66 only. Position 99 in the 99/100 modes is followed by
+     * the big imame, not by a divider disk.
      */
     fun shouldShowDividerAfter(target: Int?, position: Int): Boolean =
         target != null && target > 0 &&

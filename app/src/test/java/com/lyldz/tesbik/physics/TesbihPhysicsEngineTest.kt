@@ -175,26 +175,62 @@ class TesbihPhysicsEngineTest {
     }
 
     @Test
-    fun mode33_at32to33_completesRoundAndResetsCounter() {
+    fun mode33_shows33ThenNextBeadOpensNewRound() {
         val engine = TesbihPhysicsEngine()
         engine.configure(32, 0, 33)
         engine.triggerTapAdvance()
         assertTrue(engine.snapshot.inFlightBeads.single().hasDurakAfter)
         assertEquals(33, engine.snapshot.inFlightBeads.single().beadNumber)
 
-        val events = stepFor(engine, 1.5f)
-        val count = events.single { it.kind == PhysicsEventKind.COUNT_CHANGED }
-        assertEquals(1, count.delta)
-        assertTrue(count.isMilestone)
-        assertTrue(count.isRoundComplete)
-        assertEquals(0, count.newCounter)
-        assertEquals(1, count.newCompletedRounds)
-        assertEquals(0, engine.snapshot.counter)
+        var count: PhysicsEvent? = null
+        var snapAt33 = 0f
+        var elapsed = 0f
+        while (elapsed < 1.5f) {
+            for (event in engine.step(1f / 60f)) {
+                if (event.kind == PhysicsEventKind.COUNT_CHANGED) {
+                    count = event
+                    snapAt33 = engine.snapshot.dividerSnap
+                }
+            }
+            elapsed += 1f / 60f
+        }
+        val countEvent = requireNotNull(count)
+        assertEquals(1, countEvent.delta)
+        assertTrue(countEvent.isMilestone)
+        assertFalse("33 must remain visible before the round closes", countEvent.isRoundComplete)
+        assertEquals(33, countEvent.newCounter)
+        assertEquals(0, countEvent.newCompletedRounds)
+        assertEquals(33, engine.snapshot.counter)
+        assertEquals(0, engine.snapshot.completedRounds)
+        assertTrue(
+            "landing on 33 must fire the divider snap, was $snapAt33",
+            snapAt33 > 0.2f
+        )
+
+        // The next pull moves bead 1 of the new round and completes round 1.
+        engine.triggerTapAdvance()
+        assertEquals(1, engine.snapshot.inFlightBeads.single().beadNumber)
+        val nextEvents = stepFor(engine, 1.5f)
+        val nextCount = nextEvents.single { it.kind == PhysicsEventKind.COUNT_CHANGED }
+        assertEquals(1, nextCount.delta)
+        assertTrue(nextCount.isRoundComplete)
+        assertEquals(1, nextCount.newCounter)
+        assertEquals(1, nextCount.newCompletedRounds)
+        assertEquals(1, engine.snapshot.counter)
         assertEquals(1, engine.snapshot.completedRounds)
+
+        // Undo from the stopped 33 returns to 32.
+        engine.configure(33, 0, 33)
+        engine.updateDrag(-0.5f)
+        engine.onDragEnd(0f)
+        val undo = stepFor(engine, 1.5f).single { it.kind == PhysicsEventKind.COUNT_CHANGED }
+        assertEquals(-1, undo.delta)
+        assertEquals(32, undo.newCounter)
+        assertEquals(32, engine.snapshot.counter)
     }
 
     @Test
-    fun mode99_milestonesAt33And66_roundCompleteAt99() {
+    fun mode99_milestonesAt33And66_andStopsAt99WithoutClosingRound() {
         val engine = TesbihPhysicsEngine()
         engine.configure(32, 0, 99)
         engine.triggerTapAdvance()
@@ -212,13 +248,107 @@ class TesbihPhysicsEngineTest {
 
         engine.configure(98, 0, 99)
         engine.triggerTapAdvance()
-        val at99 = stepFor(engine, 1.5f).single { it.kind == PhysicsEventKind.COUNT_CHANGED }
-        assertTrue(at99.isMilestone)
-        assertTrue(at99.isRoundComplete)
-        assertEquals(0, at99.newCounter)
-        assertEquals(1, at99.newCompletedRounds)
+        var at99: PhysicsEvent? = null
+        var snapAt99 = 0f
+        var elapsed99 = 0f
+        while (elapsed99 < 1.5f) {
+            for (event in engine.step(1f / 60f)) {
+                if (event.kind == PhysicsEventKind.COUNT_CHANGED) {
+                    at99 = event
+                    snapAt99 = engine.snapshot.dividerSnap
+                }
+            }
+            elapsed99 += 1f / 60f
+        }
+        val at99Event = requireNotNull(at99)
+        assertTrue(at99Event.isMilestone)
+        assertFalse("99 must stay visible; the imame pass closes the round", at99Event.isRoundComplete)
+        assertEquals(99, at99Event.newCounter)
+        assertEquals(0, at99Event.newCompletedRounds)
+        assertEquals(99, engine.snapshot.counter)
+        assertEquals(0, engine.snapshot.completedRounds)
+        assertTrue(
+            "landing on 99 must fire the divider snap, was $snapAt99",
+            snapAt99 > 0.2f
+        )
+    }
+
+    @Test
+    fun mode99_imameIsVisibleNotCountedAndPassingItStartsNewRound() {
+        val engine = TesbihPhysicsEngine()
+        engine.configure(99, 0, 99)
+        assertTrue("99 mode carries a big imame slot", engine.isImameBead(100))
+        assertFalse("position 99 is an ordinary bead", engine.isImameBead(99))
+        assertTrue(engine.shouldShowDurakAfter(99))
+        assertFalse("imame is not a small divider disk", engine.shouldShowDividerAfter(99))
+
+        engine.triggerTapAdvance()
+        val flyingImame = engine.snapshot.inFlightBeads.single()
+        assertEquals("imame sits after bead 99", 100, flyingImame.beadNumber)
+        assertTrue(engine.isImameBead(flyingImame.beadNumber))
+        assertEquals("counter waits at 99 while the imame flies", 99, engine.snapshot.counter)
+
+        val events = stepFor(engine, 1.5f)
+        val pass = events.single { it.kind == PhysicsEventKind.COUNT_CHANGED }
+        assertEquals("imame pass must not increment counts", 0, pass.delta)
+        assertTrue(pass.isMilestone)
+        assertTrue(pass.isRoundComplete)
+        assertEquals(0, pass.newCounter)
+        assertEquals(1, pass.newCompletedRounds)
         assertEquals(0, engine.snapshot.counter)
         assertEquals(1, engine.snapshot.completedRounds)
+
+        // Next real bead starts the new round at 1/99.
+        engine.triggerTapAdvance()
+        assertEquals(1, engine.snapshot.inFlightBeads.single().beadNumber)
+        val next = stepFor(engine, 1.5f)
+            .single { it.kind == PhysicsEventKind.COUNT_CHANGED }
+        assertEquals(1, next.delta)
+        assertEquals(1, next.newCounter)
+        assertEquals(1, next.newCompletedRounds)
+        assertFalse(next.isRoundComplete)
+    }
+
+    @Test
+    fun mode99_undoRestoresImame99Then98Consistently() {
+        val engine = TesbihPhysicsEngine()
+        engine.configure(0, 1, 99)
+
+        // Undo the imame pass: back to 99/99 in round 0 without daily delta.
+        engine.updateDrag(-0.5f)
+        engine.onDragEnd(0f)
+        val flyingImame = engine.snapshot.inFlightBeads.single()
+        assertEquals(100, flyingImame.beadNumber)
+        assertTrue(engine.isImameBead(flyingImame.beadNumber))
+        val undoPass = stepFor(engine, 1.5f)
+            .single { it.kind == PhysicsEventKind.COUNT_CHANGED }
+        assertEquals("undoing a non-counted imame pass must be delta 0", 0, undoPass.delta)
+        assertEquals(99, undoPass.newCounter)
+        assertEquals(0, undoPass.newCompletedRounds)
+        assertEquals(99, engine.snapshot.counter)
+        assertEquals(0, engine.snapshot.completedRounds)
+
+        // Undo bead 99: 99 -> 98.
+        engine.updateDrag(-0.5f)
+        engine.onDragEnd(0f)
+        val undoBead = engine.snapshot.inFlightBeads.single()
+        assertEquals(99, undoBead.beadNumber)
+        assertFalse(engine.isImameBead(undoBead.beadNumber))
+        val undo99 = stepFor(engine, 1.5f)
+            .single { it.kind == PhysicsEventKind.COUNT_CHANGED }
+        assertEquals(-1, undo99.delta)
+        assertEquals(98, undo99.newCounter)
+        assertEquals(98, engine.snapshot.counter)
+        assertEquals(0, engine.snapshot.completedRounds)
+
+        // Forward again: 98 -> 99 stays visible and round 0.
+        engine.triggerTapAdvance()
+        assertEquals(99, engine.snapshot.inFlightBeads.single().beadNumber)
+        val forward = stepFor(engine, 1.5f)
+            .single { it.kind == PhysicsEventKind.COUNT_CHANGED }
+        assertEquals(99, forward.newCounter)
+        assertEquals(0, forward.newCompletedRounds)
+        assertEquals(99, engine.snapshot.counter)
     }
 
     @Test

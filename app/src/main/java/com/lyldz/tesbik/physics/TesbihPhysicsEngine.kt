@@ -352,15 +352,17 @@ class TesbihPhysicsEngine {
     }
 
     /**
-     * Durak separators live on the 33/66 seams in 33/99 modes and additionally
-     * on the 99 seam in the 100 (99+1 imame) mode. The 99 seam in 99 mode is
-     * the round-completion bounce, not a separate separator.
+     * Durak separators live on the 33/66 seams in 33/99 modes. Both the 99
+     * mode (non-counted imame) and the 100 mode (counted imame) also carry the
+     * 99 seam for the big imame; in those modes the 99 separator has no disk
+     * visual but still drives the snap/durak landing physics.
      */
     fun shouldShowDurakAfter(beadNumber: Int): Boolean {
         val currentTarget = target?.takeIf { it > 0 } ?: return false
-        if (beadNumber <= 0 || beadNumber > currentTarget) return false
+        if (beadNumber <= 0) return false
         if (TesbihRoundModel.shouldShowDividerAfter(currentTarget, beadNumber)) return true
-        return currentTarget == TesbihRoundModel.IMAME_POSITION &&
+        return TesbihRoundModel.hasImameSlot(currentTarget) &&
+            beadNumber <= currentTarget &&
             beadNumber == TesbihRoundModel.IMAME_POSITION - 1
     }
 
@@ -368,7 +370,7 @@ class TesbihPhysicsEngine {
     fun shouldShowDividerAfter(beadNumber: Int): Boolean =
         TesbihRoundModel.shouldShowDividerAfter(target, beadNumber)
 
-    /** True for position 100 of the maximum 99+1 mode (the imame). */
+    /** True for the big imame position (100) in the 99 and 100 modes. */
     fun isImameBead(beadNumber: Int): Boolean =
         TesbihRoundModel.isImamePosition(target, beadNumber)
 
@@ -437,11 +439,12 @@ class TesbihPhysicsEngine {
     }
 
     private fun computeBeadNumber(direction: Int): Int {
+        val currentTarget = target
+        val cycle = TesbihRoundModel.strandCycleForTarget(currentTarget)
         return if (direction >= 0) {
             val pendingDown = inFlight.count { it.direction > 0 }
-            val currentTarget = target
-            if (currentTarget != null && currentTarget > 0) {
-                ((counter + pendingDown) % currentTarget) + 1
+            if (cycle != null) {
+                Math.floorMod(counter + pendingDown, cycle) + 1
             } else {
                 counter + pendingDown + 1
             }
@@ -449,8 +452,10 @@ class TesbihPhysicsEngine {
             val pendingUp = inFlight.count { it.direction < 0 }
             if (counter > 0) {
                 (counter - pendingUp).coerceAtLeast(1)
+            } else if (cycle != null) {
+                (cycle - pendingUp).coerceAtLeast(0)
             } else {
-                ((target ?: 0) - pendingUp).coerceAtLeast(0)
+                0
             }
         }
     }
@@ -573,17 +578,82 @@ class TesbihPhysicsEngine {
 
         var landedOnDivider = false
         if (bead.direction > 0) {
-            val next = counter + 1
             val currentTarget = target
-            if (currentTarget != null && next >= currentTarget) {
-                counter = 0
-                completedRounds += 1
-                landedOnDivider = true
+            if (currentTarget == null) {
+                counter += 1
                 events.add(
                     PhysicsEvent(
                         kind = PhysicsEventKind.COUNT_CHANGED,
                         delta = 1,
-                        isMilestone = true,
+                        isMilestone = false,
+                        isRoundComplete = false,
+                        impactSpeedNormalized = impact,
+                        newCounter = counter,
+                        newCompletedRounds = completedRounds
+                    )
+                )
+            } else if (TesbihRoundModel.isImamePosition(currentTarget, bead.beadNumber)) {
+                if (TesbihRoundModel.isImameCounted(currentTarget)) {
+                    // 100 mode: position 100 is the counted imame.
+                    counter = 0
+                    completedRounds += 1
+                    landedOnDivider = true
+                    events.add(
+                        PhysicsEvent(
+                            kind = PhysicsEventKind.COUNT_CHANGED,
+                            delta = 1,
+                            isMilestone = true,
+                            isRoundComplete = true,
+                            impactSpeedNormalized = impact,
+                            newCounter = counter,
+                            newCompletedRounds = completedRounds
+                        )
+                    )
+                } else if (counter >= TesbihRoundModel.MAX_BEADS) {
+                    // 99 mode: the big imame is a non-counted separator. Passing
+                    // it starts a new round without incrementing the counter,
+                    // daily total or lifetime wear (delta = 0).
+                    counter = 0
+                    completedRounds += 1
+                    landedOnDivider = true
+                    events.add(
+                        PhysicsEvent(
+                            kind = PhysicsEventKind.COUNT_CHANGED,
+                            delta = 0,
+                            isMilestone = true,
+                            isRoundComplete = true,
+                            impactSpeedNormalized = impact,
+                            newCounter = counter,
+                            newCompletedRounds = completedRounds
+                        )
+                    )
+                } else {
+                    // Defensive: imame landed out of sequence; keep state stable.
+                    events.add(
+                        PhysicsEvent(
+                            kind = PhysicsEventKind.SNAPPED_BACK,
+                            delta = 0,
+                            isMilestone = false,
+                            isRoundComplete = false,
+                            impactSpeedNormalized = impact,
+                            newCounter = counter,
+                            newCompletedRounds = completedRounds
+                        )
+                    )
+                }
+            } else if (counter >= currentTarget) {
+                // 33 mode (and rounded custom targets without an imame): bead
+                // target stays visible at target/target and the next ordinary
+                // bead opens the new round as bead 1.
+                completedRounds += 1
+                counter = 1
+                val milestone = counter % DURAK_INTERVAL == 0
+                if (milestone) landedOnDivider = true
+                events.add(
+                    PhysicsEvent(
+                        kind = PhysicsEventKind.COUNT_CHANGED,
+                        delta = 1,
+                        isMilestone = milestone,
                         isRoundComplete = true,
                         impactSpeedNormalized = impact,
                         newCounter = counter,
@@ -591,10 +661,8 @@ class TesbihPhysicsEngine {
                     )
                 )
             } else {
-                counter = next
-                val milestone = currentTarget != null &&
-                    counter > 0 &&
-                    counter % DURAK_INTERVAL == 0
+                counter += 1
+                val milestone = counter > 0 && counter % DURAK_INTERVAL == 0
                 if (milestone) landedOnDivider = true
                 events.add(
                     PhysicsEvent(
@@ -628,20 +696,39 @@ class TesbihPhysicsEngine {
                 )
             } else if (completedRounds > 0 && currentTarget != null) {
                 completedRounds -= 1
-                counter = (currentTarget - 1).coerceAtLeast(0)
-                landedOnDivider = currentTarget != null &&
-                    (counter % DURAK_INTERVAL == 0)
-                events.add(
-                    PhysicsEvent(
-                        kind = PhysicsEventKind.COUNT_CHANGED,
-                        delta = -1,
-                        isMilestone = false,
-                        isRoundComplete = false,
-                        impactSpeedNormalized = impact,
-                        newCounter = counter,
-                        newCompletedRounds = completedRounds
+                if (TesbihRoundModel.hasImameSlot(currentTarget)) {
+                    // Undoing the imame restores the end-of-round bead count
+                    // (99) in both 99 and 100 modes. In 99 mode the imame pass
+                    // was non-counted (delta 0), so its undo is also delta 0
+                    // and never adjusts daily/lifetime totals.
+                    counter = TesbihRoundModel.IMAME_POSITION - 1
+                    landedOnDivider = true
+                    events.add(
+                        PhysicsEvent(
+                            kind = PhysicsEventKind.COUNT_CHANGED,
+                            delta = if (TesbihRoundModel.isImameCounted(currentTarget)) -1 else 0,
+                            isMilestone = false,
+                            isRoundComplete = false,
+                            impactSpeedNormalized = impact,
+                            newCounter = counter,
+                            newCompletedRounds = completedRounds
+                        )
                     )
-                )
+                } else {
+                    counter = (currentTarget - 1).coerceAtLeast(0)
+                    landedOnDivider = counter % DURAK_INTERVAL == 0
+                    events.add(
+                        PhysicsEvent(
+                            kind = PhysicsEventKind.COUNT_CHANGED,
+                            delta = -1,
+                            isMilestone = false,
+                            isRoundComplete = false,
+                            impactSpeedNormalized = impact,
+                            newCounter = counter,
+                            newCompletedRounds = completedRounds
+                        )
+                    )
+                }
             } else {
                 // State changed while the bead was flying; never go negative.
                 events.add(
@@ -707,8 +794,9 @@ class TesbihPhysicsEngine {
     private fun seamsExtraAfterD(number: Int): Float {
         val t = currentTarget() ?: return 0f
         return if (
-            (t == TesbihRoundModel.IMAME_POSITION &&
-                (number == 99 || number == TesbihRoundModel.IMAME_POSITION)) ||
+            (TesbihRoundModel.hasImameSlot(t) &&
+                (number == TesbihRoundModel.MAX_BEADS ||
+                    number == TesbihRoundModel.IMAME_POSITION)) ||
             TesbihRoundModel.shouldShowDividerAfter(t, number)
         ) {
             DURAK_SEAM_EXTRA_D
@@ -718,18 +806,18 @@ class TesbihPhysicsEngine {
     }
 
     private fun upperNumber(index: Int): Int {
-        val t = currentTarget()
-        return if (t != null) {
-            Math.floorMod(counter + index, t) + 1
+        val cycle = TesbihRoundModel.strandCycleForTarget(currentTarget())
+        return if (cycle != null) {
+            Math.floorMod(counter + index, cycle) + 1
         } else {
             counter + 1 + index
         }
     }
 
     private fun lowerNumber(index: Int): Int {
-        val t = currentTarget()
-        return if (t != null) {
-            Math.floorMod(counter - 1 - index, t) + 1
+        val cycle = TesbihRoundModel.strandCycleForTarget(currentTarget())
+        return if (cycle != null) {
+            Math.floorMod(counter - 1 - index, cycle) + 1
         } else {
             counter - index
         }
@@ -746,16 +834,22 @@ class TesbihPhysicsEngine {
             else -> 0
         }
         if (dragDir != 0) {
-            val t = currentTarget()
+            val cycle = TesbihRoundModel.strandCycleForTarget(currentTarget())
             val dragNumber = if (dragDir > 0) {
                 val pendingDown = inFlight.count { it.direction > 0 }
-                if (t != null) ((counter + pendingDown) % t) + 1 else counter + pendingDown + 1
+                if (cycle != null) {
+                    Math.floorMod(counter + pendingDown, cycle) + 1
+                } else {
+                    counter + pendingDown + 1
+                }
             } else {
                 val pendingUp = inFlight.count { it.direction < 0 }
                 if (counter > 0) {
                     (counter - pendingUp).coerceAtLeast(1)
+                } else if (cycle != null) {
+                    (cycle - pendingUp).coerceAtLeast(0)
                 } else {
-                    ((t ?: 0) - pendingUp).coerceAtLeast(0)
+                    0
                 }
             }
             val dragIsInFlight = inFlight.any {
