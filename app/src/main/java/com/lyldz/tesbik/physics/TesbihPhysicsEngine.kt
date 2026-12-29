@@ -25,8 +25,7 @@ data class InFlightBead(
     val velocity: Float, // gap/sn
     val beadNumber: Int, // gorsel damar/ton deterministik indeksi
     val hasDurakAfter: Boolean, // 33/66/99 durak halkasini bu tane tasir mi?
-    val startProgress: Float = 0f, // tane ucusa basladigi ilerleme (0f..0.98f)
-    val isGlide: Boolean = false // flick momentumu ile zincirlenen tane mi?
+    val startProgress: Float = 0f // tane ucusa basladigi ilerleme (0f..0.98f)
 )
 
 data class PhysicsSnapshot(
@@ -39,7 +38,6 @@ data class PhysicsSnapshot(
     val upperRecoilDp: Float, // ust grup dikey sekme (dp, negatif yukari)
     val lowerRecoilDp: Float, // alt grup dikey sekme (dp, pozitif asagi)
     val target: Int?,
-    val momentum: Float = 0f, // kalan flick momentumu (gap/s, 0..MAX)
     val dividerSnap: Float = 0f, // 33/66/99/100 durak oturma geri yayini (0..1)
     val duraks: List<DurakState> = emptyList() // bagimsiz ayrac/durak fizigi konumlari
 )
@@ -84,10 +82,9 @@ data class DurakState(
  *    the sign of the movement. `velocity` is a positive speed in gap/second.
  *  - Flying beads accelerate along the gap instead of sliding at a constant
  *    speed, so the impact speed is the accelerated speed at collision time.
- *  - Strong releases carry flick momentum into following beads: each
- *    subsequent bead inherits a damped speed and decelerates in flight. The
- *    chain stops with a damped weighted snap when it lands on a 33/66/99/100
- *    divider stop.
+ *  - One physical gesture/pull spawns at most one bead. There is no flick
+ *    momentum and no automatic follow-up bead: once the single released bead
+ *    lands, the strand stays at rest until the next gesture.
  */
 class TesbihPhysicsEngine {
 
@@ -101,20 +98,17 @@ class TesbihPhysicsEngine {
         const val MAX_RECOIL_DP = 5.5f
         const val ACCEL_GAP_PER_SEC2 = 16.5f
 
-        // Weighted flick momentum / heavy inertia tuning.
-        const val GLIDE_MIN_RELEASE_VELOCITY = 6.5f
-        const val GLIDE_CARRY_RATIO = 0.88f
-        const val GLIDE_DAMPING_PER_BEAD = 0.935f
-        const val GLIDE_MIN_SPEED = 2.0f
-        const val GLIDE_DECEL_GAP_PER_SEC2 = 3.5f
-        const val GLIDE_MIN_FLIGHT_SPEED = 1.6f
-
         // Independent durak (separator) fall physics in bead-diameter units.
         const val DURAK_GRAVITY_D_PER_SEC2 = 20.0f
         const val DURAK_RESTITUTION = 0.24f
         const val DURAK_LANDED_MIN_BOUNCE_SPEED_D = 0.75f
         const val DURAK_LANDED_MAX_BOUNCES = 2
         const val DURAK_IMPACT_SPEED_NORM_D = 8.0f
+        // Extra spacing opened between the beads on each side of a divider seam.
+        // The canvas divider disk is 0.22 D tall (RY = 0.11 D) and is seated at
+        // the seam centre (DURAK_BEAD_HALF_D + DURAK_SEAM_EXTRA_D * 0.5f), so
+        // this leaves an equal 0.09 D gap to the bead above and the bead below.
+        // Keep these two values in sync with DIVIDER_RX_RATIO / DIVIDER_RY_RATIO.
         const val DURAK_SEAM_EXTRA_D = 0.40f
         const val DURAK_CLEARANCE_D = 0.20f
         const val DURAK_MIN_DROP_HEIGHT_D = 0.08f
@@ -187,9 +181,7 @@ class TesbihPhysicsEngine {
         var speed: Float,
         val beadNumber: Int,
         val hasDurakAfter: Boolean,
-        val startProgress: Float,
-        val isGlide: Boolean,
-        val carryMomentum: Float // speed passed to the next bead of a flick chain
+        val startProgress: Float
     )
 
     private class DurakDrop(
@@ -298,18 +290,11 @@ class TesbihPhysicsEngine {
                 BASE_SPAWN_VELOCITY
             }
             val startProgress = absProgress.coerceIn(0f, MAX_START_PROGRESS)
-            val flingInPullDirectionNow =
-                velocityDir == pullDir && abs(velocity) >= GLIDE_MIN_RELEASE_VELOCITY
             val clampedSpeed = speed.coerceIn(MIN_SPAWN_VELOCITY, MAX_SPAWN_VELOCITY)
             spawnBead(
                 direction = pullDir,
                 speed = clampedSpeed,
-                startProgress = startProgress,
-                carryMomentum = if (flingInPullDirectionNow) {
-                    clampedSpeed * GLIDE_CARRY_RATIO
-                } else {
-                    0f
-                }
+                startProgress = startProgress
             )
             dragProgress = 0f
         } else {
@@ -387,16 +372,6 @@ class TesbihPhysicsEngine {
     fun isImameBead(beadNumber: Int): Boolean =
         TesbihRoundModel.isImamePosition(target, beadNumber)
 
-    /** Current flick momentum magnitude carried by in-flight glide beads. */
-    val momentum: Float
-        get() {
-            var best = 0f
-            for (bead in inFlight) {
-                if (bead.carryMomentum > best) best = bead.carryMomentum
-            }
-            return best.coerceAtLeast(0f)
-        }
-
     val snapshot: PhysicsSnapshot
         get() = PhysicsSnapshot(
             counter = counter,
@@ -412,14 +387,12 @@ class TesbihPhysicsEngine {
                     velocity = bead.speed,
                     beadNumber = bead.beadNumber,
                     hasDurakAfter = bead.hasDurakAfter,
-                    startProgress = bead.startProgress,
-                    isGlide = bead.isGlide
+                    startProgress = bead.startProgress
                 )
             },
             upperRecoilDp = upperRecoilDp,
             lowerRecoilDp = lowerRecoilDp,
             target = target,
-            momentum = momentum,
             dividerSnap = dividerSnap.coerceIn(0f, 1f),
             duraks = buildDurakStates()
         )
@@ -446,9 +419,7 @@ class TesbihPhysicsEngine {
     private fun spawnBead(
         direction: Int,
         speed: Float,
-        startProgress: Float,
-        isGlide: Boolean = false,
-        carryMomentum: Float = 0f
+        startProgress: Float
     ) {
         val beadNumber = computeBeadNumber(direction)
         val start = startProgress.coerceIn(0f, MAX_START_PROGRESS)
@@ -460,9 +431,7 @@ class TesbihPhysicsEngine {
                 speed = speed.coerceIn(MIN_SPAWN_VELOCITY, MAX_SPAWN_VELOCITY),
                 beadNumber = beadNumber,
                 hasDurakAfter = shouldShowDurakAfter(beadNumber),
-                startProgress = start,
-                isGlide = isGlide,
-                carryMomentum = carryMomentum.coerceAtLeast(0f)
+                startProgress = start
             )
         )
     }
@@ -533,16 +502,11 @@ class TesbihPhysicsEngine {
 
         // 3) In-flight beads accelerate from startProgress to 1 along their
         //    direction. Semi-implicit Euler: accelerate first, then advance.
-        //    Glide beads (flick momentum) carry heavy inertia and decelerate.
         if (inFlight.isNotEmpty()) {
             var i = 0
             while (i < inFlight.size) {
                 val bead = inFlight[i]
-                bead.speed = if (bead.isGlide) {
-                    max(bead.speed - GLIDE_DECEL_GAP_PER_SEC2 * subDt, GLIDE_MIN_FLIGHT_SPEED)
-                } else {
-                    min(bead.speed + ACCEL_GAP_PER_SEC2 * subDt, MAX_FLIGHT_VELOCITY)
-                }
+                bead.speed = min(bead.speed + ACCEL_GAP_PER_SEC2 * subDt, MAX_FLIGHT_VELOCITY)
                 bead.progress += bead.speed * subDt
                 i++
             }
@@ -719,19 +683,6 @@ class TesbihPhysicsEngine {
         } else if (bead.direction < 0 && shouldShowDurakAfter(bead.beadNumber)) {
             // Undo: the separator is pushed back up into the upper seam.
             durakDrops.remove(bead.beadNumber)
-        }
-        val carried = bead.carryMomentum
-        if (carried > 0f) {
-            if (!landedOnDivider && carried >= GLIDE_MIN_SPEED) {
-                val nextCarry = (carried * GLIDE_DAMPING_PER_BEAD).coerceAtLeast(0f)
-                spawnBead(
-                    direction = bead.direction,
-                    speed = carried,
-                    startProgress = 0f,
-                    isGlide = true,
-                    carryMomentum = nextCarry
-                )
-            }
         }
     }
 
