@@ -8,6 +8,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Modifier
@@ -120,7 +121,6 @@ private class WearFrame {
     var style: WearStyle? = null
     var r: Float = 0f
     var materialOrdinal: Int = 0
-    var modeKey: Int = 0
     var seed: Long = 0L
     var algorithmVersion: Int = 1
     var currentStage: Int = 0
@@ -178,9 +178,10 @@ fun TesbihBeadCanvas(
     wearStage: Int = 0,
     wearSeed: Long = 0L,
     wearAlgorithmVersion: Int = BeadWearModel.WEAR_ALGORITHM_VERSION,
-    seriesModeOrdinal: Int = 0,
 ) {
     val currentOnEvents by rememberUpdatedState(onPhysicsEvents)
+    val latestWearSeed = rememberUpdatedState(wearSeed)
+    val latestWearAlgorithmVersion = rememberUpdatedState(wearAlgorithmVersion)
     val frameTick = remember { mutableLongStateOf(0L) }
     val reducedMotion = rememberReducedMotion()
     val wearProfile = remember(palette.material) { wearProfileFor(palette.material) }
@@ -194,6 +195,9 @@ fun TesbihBeadCanvas(
     val currentStageState = remember { mutableIntStateOf(normalizedStage) }
     val previousStageState = remember { mutableIntStateOf(normalizedStage) }
     val transition = remember { Animatable(1f) }
+    val lastMaterialState = remember { mutableStateOf(palette.material) }
+    val lastSeedState = remember { mutableLongStateOf(wearSeed) }
+    val lastWearEnabledState = remember { mutableStateOf(wearEnabled) }
 
     LaunchedEffect(physicsEngine) {
         var lastNanos = withFrameNanos { it }
@@ -211,8 +215,22 @@ fun TesbihBeadCanvas(
         }
     }
 
-    // Crossfade only when the stage threshold is crossed (150-250 ms).
-    LaunchedEffect(normalizedStage) {
+    // Crossfade only when the stage threshold is crossed (150-250 ms) on the
+    // same material/seed with wear enabled. Material/seed/wearEnabled changes
+    // snap immediately so no previous material's wear can bleed through.
+    LaunchedEffect(palette.material, wearSeed, wearEnabled, normalizedStage) {
+        val materialChanged = palette.material != lastMaterialState.value
+        val seedChanged = wearSeed != lastSeedState.longValue
+        val enabledChanged = wearEnabled != lastWearEnabledState.value
+        lastMaterialState.value = palette.material
+        lastSeedState.longValue = wearSeed
+        lastWearEnabledState.value = wearEnabled
+        if (materialChanged || seedChanged || enabledChanged) {
+            previousStageState.intValue = normalizedStage
+            currentStageState.intValue = normalizedStage
+            transition.snapTo(1f)
+            return@LaunchedEffect
+        }
         if (normalizedStage == currentStageState.intValue) return@LaunchedEffect
         previousStageState.intValue = currentStageState.intValue
         currentStageState.intValue = normalizedStage
@@ -229,49 +247,47 @@ fun TesbihBeadCanvas(
         }
     }
 
-    // The builder caches size/material/stage paths, brushes and strokes; the
-    // draw lambda only updates bead positions and the stage crossfade alpha.
+    // The builder reads only static cache inputs (size, material, profile) and
+    // prepares WearStyle. Stage/transition/seed and bead positions are read in
+    // the draw lambda, so the 200 ms crossfade never re-runs the builder.
     Spacer(
         modifier = modifier.drawWithCache {
             val w = size.width
             val d = min(beadDiameterPx, w * 0.62f).coerceAtLeast(8f)
             val r = d * 0.5f
             val materialOrdinal = palette.material.ordinal
-            val currentStage = currentStageState.intValue
-            val previousStage = previousStageState.intValue
-            val crossfade = if (currentStage == previousStage) {
-                1f
-            } else {
-                transition.value.coerceIn(0f, 1f)
-            }
-            wearFrame.r = r
-            wearFrame.profile = wearProfile
-            wearFrame.materialOrdinal = materialOrdinal
-            wearFrame.modeKey = seriesModeOrdinal
-            wearFrame.seed = wearSeed
-            wearFrame.algorithmVersion = wearAlgorithmVersion
-            wearFrame.currentStage = currentStage
-            wearFrame.previousStage = previousStage
-            wearFrame.crossfade = crossfade
-            wearFrame.currentNormalized = BeadWearModel.normalizedWearForStage(currentStage)
-            wearFrame.previousNormalized = BeadWearModel.normalizedWearForStage(previousStage)
-            if (currentStage > 0 || previousStage > 0) {
-                val styleKey = wearStyleKey(r, materialOrdinal, wearProfile.motif.ordinal)
-                var style = wearRenderCache.getStyle(styleKey)
-                if (style == null) {
-                    style = buildWearStyle(r, wearProfile)
-                    wearRenderCache.putStyle(styleKey, style)
-                }
-                wearFrame.style = style
-                wearFrame.active = true
-            } else {
-                wearFrame.style = null
-                wearFrame.active = false
+            val styleKey = wearStyleKey(r, materialOrdinal, wearProfile.motif.ordinal)
+            val style = wearRenderCache.getStyle(styleKey) ?: buildWearStyle(r, wearProfile).also {
+                wearRenderCache.putStyle(styleKey, it)
             }
             onDrawBehind {
                 // Draw-phase state read: schedules the next draw without recomposition.
                 @Suppress("UNUSED_VARIABLE")
                 val tick = frameTick.longValue
+                val currentStage = currentStageState.intValue
+                val previousStage = previousStageState.intValue
+                val crossfade = if (currentStage == previousStage) {
+                    1f
+                } else {
+                    transition.value.coerceIn(0f, 1f)
+                }
+                wearFrame.r = r
+                wearFrame.profile = wearProfile
+                wearFrame.materialOrdinal = materialOrdinal
+                wearFrame.seed = latestWearSeed.value
+                wearFrame.algorithmVersion = latestWearAlgorithmVersion.value
+                wearFrame.currentStage = currentStage
+                wearFrame.previousStage = previousStage
+                wearFrame.crossfade = crossfade
+                wearFrame.currentNormalized = BeadWearModel.normalizedWearForStage(currentStage)
+                wearFrame.previousNormalized = BeadWearModel.normalizedWearForStage(previousStage)
+                if (currentStage > 0 || previousStage > 0) {
+                    wearFrame.style = style
+                    wearFrame.active = true
+                } else {
+                    wearFrame.style = null
+                    wearFrame.active = false
+                }
                 drawStrand(
                     snapshot = physicsEngine.snapshot,
                     engine = physicsEngine,
@@ -302,22 +318,18 @@ private fun wearStyleKey(r: Float, materialOrdinal: Int, motifOrdinal: Int): Lon
 private fun wearGeometryKey(
     r: Float,
     materialOrdinal: Int,
-    modeKey: Int,
     seed: Long,
     beadId: Int,
     visibleStage: Int,
     algorithmVersion: Int,
-): Long {
-    val materialAndMode = (materialOrdinal.toLong() shl 8) or (modeKey.toLong() and 0xFFL)
-    return mixWearKey(
-        r.toRawBits().toLong(),
-        materialAndMode,
-        seed,
-        beadId.toLong(),
-        visibleStage.toLong(),
-        algorithmVersion.toLong(),
-    )
-}
+): Long = mixWearKey(
+    r.toRawBits().toLong(),
+    materialOrdinal.toLong(),
+    seed,
+    beadId.toLong(),
+    visibleStage.toLong(),
+    algorithmVersion.toLong(),
+)
 
 private fun mixWearKey(a: Long, b: Long, c: Long, d: Long, e: Long, f: Long): Long {
     var h = -7046029254386353131L
@@ -510,7 +522,6 @@ private fun DrawScope.drawBeadWear(
         val key = wearGeometryKey(
             r = r,
             materialOrdinal = frame.materialOrdinal,
-            modeKey = frame.modeKey,
             seed = frame.seed,
             beadId = beadId,
             visibleStage = visibleStage,

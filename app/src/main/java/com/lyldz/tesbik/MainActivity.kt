@@ -171,7 +171,6 @@ private fun TesbihHome(
                     wearStage = BeadWearModel.stageFor(activeLifetime),
                     wearSeed = state.wearCounters.seed(state.material),
                     wearAlgorithmVersion = state.wearAlgorithmVersion,
-                    seriesModeOrdinal = state.seriesMode.ordinal,
                     onPhysicsEvents = onEvents,
                     onInteraction = touch,
                     modifier = modifier,
@@ -258,7 +257,6 @@ private fun TesbihStrandPane(
     wearStage: Int,
     wearSeed: Long,
     wearAlgorithmVersion: Int,
-    seriesModeOrdinal: Int,
     onPhysicsEvents: (List<PhysicsEvent>) -> Unit,
     onInteraction: () -> Unit,
     modifier: Modifier = Modifier,
@@ -281,7 +279,6 @@ private fun TesbihStrandPane(
             wearStage = wearStage,
             wearSeed = wearSeed,
             wearAlgorithmVersion = wearAlgorithmVersion,
-            seriesModeOrdinal = seriesModeOrdinal,
             modifier = Modifier.fillMaxSize(),
         )
     }

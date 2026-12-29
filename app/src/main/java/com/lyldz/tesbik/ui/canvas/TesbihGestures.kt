@@ -27,8 +27,8 @@ import kotlin.math.abs
  *   bead strip are accepted.
  * - Every touch down refreshes the idle / keep-screen-on timer via
  *   [onUserInteraction].
- * - [onBeadLaunched] fires whenever a gesture actually spawns a bead, so the
- *   ViewModel can tag it with the material active at touch time.
+ * - [onBeadLaunched] fires only when a gesture actually spawns a forward (+1)
+ *   bead, so the ViewModel can tag it with the material active at touch time.
  */
 @Composable
 fun Modifier.tesbihGestures(
@@ -102,12 +102,17 @@ fun Modifier.tesbihGestures(
                     val velocityGapPerSec = tracker.calculateVelocity().y / safeGapPx
                     physicsEngine.onDragEnd(velocityGapPerSec)
                 }
-                if (physicsEngine.snapshot.inFlightBeads.size > inFlightBefore) {
+                val inFlightAfter = physicsEngine.snapshot.inFlightBeads
+                if (inFlightAfter.size > inFlightBefore && inFlightAfter.last().direction > 0) {
                     currentOnBeadLaunched()
                 }
             } else if (released && !canceled && currentTapEnabled) {
+                val inFlightBefore = physicsEngine.snapshot.inFlightBeads.size
                 physicsEngine.triggerTapAdvance()
-                currentOnBeadLaunched()
+                val inFlightAfter = physicsEngine.snapshot.inFlightBeads
+                if (inFlightAfter.size > inFlightBefore && inFlightAfter.last().direction > 0) {
+                    currentOnBeadLaunched()
+                }
             }
         }
     }

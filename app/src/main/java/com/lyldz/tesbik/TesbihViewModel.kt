@@ -13,6 +13,7 @@ import com.lyldz.tesbik.data.TesbihPresets
 import com.lyldz.tesbik.data.TesbihStoredState
 import com.lyldz.tesbik.data.TesbihUiState
 import com.lyldz.tesbik.data.ZikirItem
+import com.lyldz.tesbik.domain.LaunchMaterialQueue
 import com.lyldz.tesbik.haptics.TesbihHapticsEngine
 import com.lyldz.tesbik.physics.PhysicsEvent
 import com.lyldz.tesbik.physics.PhysicsEventKind
@@ -62,7 +63,7 @@ class TesbihViewModel(application: Application) : AndroidViewModel(application) 
 
     private val persistRequests = Channel<PersistRequest>(Channel.UNLIMITED)
     private val wearSeedRandom = SecureRandom()
-    private val pendingLaunchMaterials = ArrayDeque<BeadMaterial>()
+    private val pendingLaunchMaterials = LaunchMaterialQueue()
     private var idleJob: Job? = null
     private var lastInteractionAtMs: Long = 0L
     private var currentEpochDay: Long = LocalDate.now().toEpochDay()
@@ -159,13 +160,13 @@ class TesbihViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     /**
-     * Captures the active material when a bead is launched by a touch, so a
-     * theme change while that bead is in flight cannot credit wear to the
+     * Captures the active material when a forward bead is launched by a touch,
+     * so a theme change while that bead is in flight cannot credit wear to the
      * wrong material.
      */
     fun onBeadLaunched() {
         if (!isLoaded) return
-        pendingLaunchMaterials.addLast(_uiState.value.material)
+        pendingLaunchMaterials.enqueue(_uiState.value.material)
     }
 
     private fun ensureCurrentDay() {
@@ -183,8 +184,11 @@ class TesbihViewModel(application: Application) : AndroidViewModel(application) 
                 continue
             }
             ensureCurrentDay()
-            val materialAtCount =
-                pendingLaunchMaterials.removeFirstOrNull() ?: _uiState.value.material
+            // Undo/negative events never pop a forward launch tag.
+            val materialAtCount = pendingLaunchMaterials.materialForDelta(
+                delta = event.delta,
+                fallback = _uiState.value.material,
+            )
             val lifetimeDelta = if (event.delta > 0) event.delta else 0
             val generatedSeed = if (
                 lifetimeDelta > 0 && _uiState.value.wearCounters.seed(materialAtCount) == 0L
