@@ -135,6 +135,36 @@ class BeadSampleSelectorTest {
     }
 
     @Test
+    fun durakLandedSelectionIsSofterThanMilestoneDurakAndBounded() {
+        val selector = BeadSampleSelector(Random(4_500L))
+        val milestone = ArrayList<Float>()
+        val landed = ArrayList<Float>()
+        repeat(draws) {
+            milestone.add(selector.selectDurak(0.5f, durakClipCount).volume)
+            landed.add(selector.selectDurakLanded(0.5f, durakClipCount).volume)
+        }
+        landed.forEach { volume ->
+            assertTrue(
+                "durak landed volume out of soft bounds: $volume",
+                volume in BeadSampleSelector.MIN_VOLUME..BeadSampleSelector.DURAK_LANDED_MAX_VOLUME
+            )
+        }
+        assertTrue(
+            "durak landed must be clearly softer than milestone durak",
+            landed.average() < milestone.average() * 0.70
+        )
+        // Same durak deck: landed selection never repeats the previous clip.
+        val deckSelector = BeadSampleSelector(Random(7L))
+        var previous = deckSelector.selectDurak(0.5f, durakClipCount).clipIndex
+        repeat(draws) {
+            val selection = deckSelector.selectDurakLanded(0.5f, durakClipCount)
+            assertTrue(selection.clipIndex in 0 until durakClipCount)
+            assertNotEquals("landed durak must not repeat previous durak clip", previous, selection.clipIndex)
+            previous = selection.clipIndex
+        }
+    }
+
+    @Test
     fun invalidInputsAreClampedSafely() {
         val selector = BeadSampleSelector(Random(5L))
         val nanSelection = selector.selectBead(BeadMaterial.KUKA, Float.NaN, beadClipCount)

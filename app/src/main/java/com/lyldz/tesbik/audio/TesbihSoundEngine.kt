@@ -3,6 +3,7 @@ package com.lyldz.tesbik.audio
 import android.content.Context
 import android.media.AudioAttributes
 import android.media.SoundPool
+import android.os.SystemClock
 import com.lyldz.tesbik.R
 import com.lyldz.tesbik.data.BeadMaterial
 import java.util.Collections
@@ -15,8 +16,11 @@ import java.util.Collections
  * has been reported through [SoundPool.OnLoadCompleteListener], so a partially
  * loaded bank never crashes or plays silence. Normal bead hits use priority 1;
  * milestone/round-complete durak hits use priority 2 and a clearer baseline
- * level. Selection, shuffled no-repeat order, micro pitch and level variation
- * live in [BeadSampleSelector].
+ * level. The independent separator landing ([playDurakLanded]) reuses the
+ * durak clips at a softer level and stops/skips any overlapping durak stream
+ * so a bead collision and a separator landing never stack two durak clips.
+ * Selection, shuffled no-repeat order, micro pitch and level variation live in
+ * [BeadSampleSelector].
  *
  * Every public entry point is crash-protected: if the device refuses to create
  * a SoundPool (or no Context was supplied) the engine silently becomes a no-op.
@@ -31,6 +35,8 @@ class TesbihSoundEngine(context: Context? = null) {
     private var released = false
 
     private val loadedIds: MutableSet<Int> = Collections.synchronizedSet(HashSet())
+    private var activeDurakStreamId: Int = 0
+    private var lastDurakStartMs: Long = 0L
 
     private val soundPool: SoundPool?
     private val materialSampleIds: Map<BeadMaterial, IntArray>
@@ -118,7 +124,17 @@ class TesbihSoundEngine(context: Context? = null) {
         try {
             synchronized(playbackLock) {
                 if (released) return
-                pool.play(
+                if (isDurak) {
+                    if (activeDurakStreamId != 0) {
+                        try {
+                            pool.stop(activeDurakStreamId)
+                        } catch (_: Throwable) {
+                            // Ignore a stale stream id.
+                        }
+                        activeDurakStreamId = 0
+                    }
+                }
+                val streamId = pool.play(
                     sampleId,
                     selection.volume,
                     selection.volume,
@@ -126,6 +142,63 @@ class TesbihSoundEngine(context: Context? = null) {
                     0,
                     selection.playbackRate
                 )
+                if (isDurak && streamId != 0) {
+                    activeDurakStreamId = streamId
+                    lastDurakStartMs = SystemClock.elapsedRealtime()
+                }
+            }
+        } catch (_: Throwable) {
+            // Playback failures (e.g. a race with release()) must never crash.
+        }
+    }
+
+    /**
+     * Plays the softer second tick when the independent durak/separator lands
+     * on the lower stack. Never stacks on top of a just-played milestone durak:
+     * any active durak stream is stopped and a very close event is skipped.
+     */
+    fun playDurakLanded(impactSpeedNormalized: Float) {
+        if (released) return
+        val pool = soundPool ?: return
+        val sampleIds = durakSampleIds
+        if (sampleIds.isEmpty()) return
+        val impact = if (impactSpeedNormalized.isFinite()) {
+            impactSpeedNormalized.coerceIn(0f, 1f)
+        } else {
+            0.5f
+        }
+        try {
+            synchronized(playbackLock) {
+                if (released) return
+                val now = SystemClock.elapsedRealtime()
+                if (
+                    lastDurakStartMs != 0L &&
+                    now - lastDurakStartMs < DURAK_LANDED_MIN_GAP_MS
+                ) {
+                    return
+                }
+                val selection = selector.selectDurakLanded(impact, sampleIds.size)
+                val sampleId = firstLoadedSampleId(sampleIds, selection.clipIndex) ?: return
+                if (activeDurakStreamId != 0) {
+                    try {
+                        pool.stop(activeDurakStreamId)
+                    } catch (_: Throwable) {
+                        // Ignore a stale stream id.
+                    }
+                    activeDurakStreamId = 0
+                }
+                val streamId = pool.play(
+                    sampleId,
+                    selection.volume,
+                    selection.volume,
+                    PRIORITY_DURAK_LANDED,
+                    0,
+                    selection.playbackRate
+                )
+                if (streamId != 0) {
+                    activeDurakStreamId = streamId
+                    lastDurakStartMs = now
+                }
             }
         } catch (_: Throwable) {
             // Playback failures (e.g. a race with release()) must never crash.
@@ -139,6 +212,8 @@ class TesbihSoundEngine(context: Context? = null) {
             if (released) return
             released = true
             pool = soundPool
+            activeDurakStreamId = 0
+            lastDurakStartMs = 0L
         }
         try {
             pool?.release()
@@ -200,5 +275,7 @@ class TesbihSoundEngine(context: Context? = null) {
         const val MAX_STREAMS = 4
         const val PRIORITY_BEAD = 1
         const val PRIORITY_DURAK = 2
+        const val PRIORITY_DURAK_LANDED = 1
+        const val DURAK_LANDED_MIN_GAP_MS = 70L
     }
 }
