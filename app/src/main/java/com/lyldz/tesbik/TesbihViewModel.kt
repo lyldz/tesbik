@@ -5,6 +5,7 @@ import android.os.SystemClock
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.lyldz.tesbik.audio.TesbihSoundEngine
+import com.lyldz.tesbik.data.AcceptedCountUpdate
 import com.lyldz.tesbik.data.BeadMaterial
 import com.lyldz.tesbik.data.SeriesMode
 import com.lyldz.tesbik.data.TesbihPreferences
@@ -12,6 +13,7 @@ import com.lyldz.tesbik.data.TesbihPresets
 import com.lyldz.tesbik.data.TesbihStoredState
 import com.lyldz.tesbik.data.TesbihUiState
 import com.lyldz.tesbik.data.ZikirItem
+import com.lyldz.tesbik.domain.LaunchMaterialQueue
 import com.lyldz.tesbik.haptics.TesbihHapticsEngine
 import com.lyldz.tesbik.physics.PhysicsEvent
 import com.lyldz.tesbik.physics.PhysicsEventKind
@@ -25,8 +27,15 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import java.security.SecureRandom
 import java.time.LocalDate
 import java.util.UUID
+
+private sealed interface PersistRequest {
+    data class Snapshot(val state: TesbihUiState, val activeTarget: Int?) : PersistRequest
+    data class Count(val update: AcceptedCountUpdate) : PersistRequest
+    data class EnsureSeeds(val seeds: Map<BeadMaterial, Long>) : PersistRequest
+}
 
 class TesbihViewModel(application: Application) : AndroidViewModel(application) {
 
@@ -52,7 +61,9 @@ class TesbihViewModel(application: Application) : AndroidViewModel(application) 
     private val _keepScreenOnActive = MutableStateFlow(false)
     val keepScreenOnActive: StateFlow<Boolean> = _keepScreenOnActive.asStateFlow()
 
-    private val persistRequests = Channel<Unit>(Channel.CONFLATED)
+    private val persistRequests = Channel<PersistRequest>(Channel.UNLIMITED)
+    private val wearSeedRandom = SecureRandom()
+    private val pendingLaunchMaterials = LaunchMaterialQueue()
     private var idleJob: Job? = null
     private var lastInteractionAtMs: Long = 0L
     private var currentEpochDay: Long = LocalDate.now().toEpochDay()
@@ -63,7 +74,16 @@ class TesbihViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch(Dispatchers.IO) {
             for (request in persistRequests) {
                 if (!isLoaded) continue
-                runCatching { preferences.save(_uiState.value, activeTarget) }
+                runCatching {
+                    when (request) {
+                        is PersistRequest.Snapshot ->
+                            preferences.save(request.state, request.activeTarget)
+                        is PersistRequest.Count ->
+                            preferences.recordCount(request.update)
+                        is PersistRequest.EnsureSeeds ->
+                            preferences.ensureSeeds(request.seeds)
+                    }
+                }
             }
         }
         viewModelScope.launch {
@@ -89,6 +109,19 @@ class TesbihViewModel(application: Application) : AndroidViewModel(application) 
             resolveTarget(active, stored.seriesMode)
         }
         activeTarget = resolvedTarget
+
+        // Old installs may already have lifetime wear without a stored seed.
+        // Generate and persist one once, without touching any other data.
+        var wearCounters = stored.wearCounters
+        val missingSeeds = HashMap<BeadMaterial, Long>()
+        for (material in BeadMaterial.values()) {
+            if (wearCounters.lifetimeTotal(material) > 0L && wearCounters.seed(material) == 0L) {
+                val seed = newWearSeed()
+                missingSeeds[material] = seed
+                wearCounters = wearCounters.withMissingSeed(material, seed)
+            }
+        }
+        pendingLaunchMaterials.clear()
         val state = TesbihUiState(
             activeZikir = active,
             zikirs = allZikirs,
@@ -102,16 +135,38 @@ class TesbihViewModel(application: Application) : AndroidViewModel(application) 
             leftHandMode = stored.leftHandMode,
             showArabic = stored.showArabic,
             tapToAdvanceEnabled = stored.tapToAdvanceEnabled,
+            wearEnabled = stored.wearEnabled,
+            wearAlgorithmVersion = stored.wearAlgorithmVersion,
+            wearCounters = wearCounters,
             isLoaded = true
         )
         _uiState.value = state
         isLoaded = true
         physicsEngine.configure(state.counter, state.completedRounds, resolvedTarget)
+        if (missingSeeds.isNotEmpty()) {
+            persistRequests.trySend(PersistRequest.EnsureSeeds(missingSeeds))
+        }
     }
 
     private fun persist() {
         if (!isLoaded) return
-        persistRequests.trySend(Unit)
+        persistRequests.trySend(PersistRequest.Snapshot(_uiState.value, activeTarget))
+    }
+
+    private fun newWearSeed(): Long {
+        var candidate = wearSeedRandom.nextLong()
+        while (candidate == 0L) candidate = wearSeedRandom.nextLong()
+        return candidate
+    }
+
+    /**
+     * Captures the active material when a forward bead is launched by a touch,
+     * so a theme change while that bead is in flight cannot credit wear to the
+     * wrong material.
+     */
+    fun onBeadLaunched() {
+        if (!isLoaded) return
+        pendingLaunchMaterials.enqueue(_uiState.value.material)
     }
 
     private fun ensureCurrentDay() {
@@ -124,22 +179,50 @@ class TesbihViewModel(application: Application) : AndroidViewModel(application) 
 
     fun onPhysicsEvents(events: List<PhysicsEvent>) {
         if (events.isEmpty()) return
-        var stateChanged = false
         for (event in events) {
             if (event.kind != PhysicsEventKind.COUNT_CHANGED || event.delta == 0) {
                 continue
             }
             ensureCurrentDay()
+            // Undo/negative events never pop a forward launch tag.
+            val materialAtCount = pendingLaunchMaterials.materialForDelta(
+                delta = event.delta,
+                fallback = _uiState.value.material,
+            )
+            val lifetimeDelta = if (event.delta > 0) event.delta else 0
+            val generatedSeed = if (
+                lifetimeDelta > 0 && _uiState.value.wearCounters.seed(materialAtCount) == 0L
+            ) {
+                newWearSeed()
+            } else {
+                0L
+            }
             _uiState.update { state ->
                 state.copy(
                     counter = event.newCounter.coerceAtLeast(0),
                     completedRounds = event.newCompletedRounds.coerceAtLeast(0),
-                    dailyTotal = (state.dailyTotal + event.delta).coerceAtLeast(0)
+                    dailyTotal = (state.dailyTotal + event.delta).coerceAtLeast(0),
+                    wearCounters = state.wearCounters.withAcceptedCount(
+                        material = materialAtCount,
+                        delta = event.delta,
+                        seedCandidate = generatedSeed
+                    )
                 )
             }
-            stateChanged = true
 
             val current = _uiState.value
+            persistRequests.trySend(
+                PersistRequest.Count(
+                    AcceptedCountUpdate(
+                        material = materialAtCount,
+                        counter = current.counter,
+                        completedRounds = current.completedRounds,
+                        dailyTotal = current.dailyTotal,
+                        lifetimeDelta = lifetimeDelta,
+                        seedCandidate = generatedSeed
+                    )
+                )
+            )
             if (current.soundEnabled) {
                 soundEngine.playCollision(
                     material = current.material,
@@ -155,9 +238,6 @@ class TesbihViewModel(application: Application) : AndroidViewModel(application) 
                     isRoundComplete = event.isRoundComplete
                 )
             }
-        }
-        if (stateChanged) {
-            persist()
         }
     }
 
@@ -196,6 +276,7 @@ class TesbihViewModel(application: Application) : AndroidViewModel(application) 
             )
         }
         activeTarget = target
+        pendingLaunchMaterials.clear()
         physicsEngine.configure(0, 0, target)
         persist()
     }
@@ -235,6 +316,7 @@ class TesbihViewModel(application: Application) : AndroidViewModel(application) 
                 )
             }
             activeTarget = target
+            pendingLaunchMaterials.clear()
             physicsEngine.configure(0, 0, target)
         } else {
             _uiState.update { state -> state.copy(zikirs = remaining) }
@@ -251,6 +333,12 @@ class TesbihViewModel(application: Application) : AndroidViewModel(application) 
 
     fun setMaterial(material: BeadMaterial) {
         _uiState.update { state -> state.copy(material = material) }
+        persist()
+    }
+
+    fun setWearEnabled(enabled: Boolean) {
+        // Only the visual layer is toggled; wearCounters stay untouched.
+        _uiState.update { state -> state.copy(wearEnabled = enabled) }
         persist()
     }
 
@@ -281,7 +369,9 @@ class TesbihViewModel(application: Application) : AndroidViewModel(application) 
 
     fun resetActiveCounter() {
         // Daily total intentionally survives a counter reset.
+        // Permanent wear lifetime and seeds are stored separately and survive too.
         _uiState.update { state -> state.copy(counter = 0, completedRounds = 0) }
+        pendingLaunchMaterials.clear()
         physicsEngine.setCounter(0, 0)
         persist()
     }

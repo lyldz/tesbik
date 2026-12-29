@@ -27,6 +27,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.lyldz.tesbik.data.TesbihUiState
+import com.lyldz.tesbik.domain.BeadWearModel
 import com.lyldz.tesbik.physics.PhysicsEvent
 import com.lyldz.tesbik.ui.canvas.BEAD_DIAMETER_SCREEN_FRACTION
 import com.lyldz.tesbik.ui.canvas.BEAD_STEP_TRAVEL_RATIO
@@ -159,12 +160,17 @@ private fun TesbihHome(
                 )
             }
             val strandPane: @Composable (Modifier) -> Unit = { modifier ->
+                val activeLifetime = state.wearCounters.lifetimeTotal(state.material)
                 TesbihStrandPane(
                     viewModel = viewModel,
                     palette = palette,
                     beadDiameterPx = beadDiameterPx,
                     gapPx = gapPx,
                     tapToAdvanceEnabled = state.tapToAdvanceEnabled,
+                    wearEnabled = state.wearEnabled,
+                    wearStage = BeadWearModel.stageFor(activeLifetime),
+                    wearSeed = state.wearCounters.seed(state.material),
+                    wearAlgorithmVersion = state.wearAlgorithmVersion,
                     onPhysicsEvents = onEvents,
                     onInteraction = touch,
                     modifier = modifier,
@@ -208,6 +214,7 @@ private fun TesbihHome(
                 leftHandMode = state.leftHandMode,
                 showArabic = state.showArabic,
                 tapToAdvanceEnabled = state.tapToAdvanceEnabled,
+                wearEnabled = state.wearEnabled,
                 dailyTotal = state.dailyTotal,
                 onSelectMaterial = { material ->
                     touch()
@@ -229,6 +236,10 @@ private fun TesbihHome(
                     touch()
                     viewModel.setTapToAdvanceEnabled(enabled)
                 },
+                onSetWearEnabled = { enabled ->
+                    touch()
+                    viewModel.setWearEnabled(enabled)
+                },
                 onDismissRequest = { showSettingsSheet = false },
             )
         }
@@ -242,6 +253,10 @@ private fun TesbihStrandPane(
     beadDiameterPx: Float,
     gapPx: Float,
     tapToAdvanceEnabled: Boolean,
+    wearEnabled: Boolean,
+    wearStage: Int,
+    wearSeed: Long,
+    wearAlgorithmVersion: Int,
     onPhysicsEvents: (List<PhysicsEvent>) -> Unit,
     onInteraction: () -> Unit,
     modifier: Modifier = Modifier,
@@ -252,6 +267,7 @@ private fun TesbihStrandPane(
             gapPx = gapPx,
             tapToAdvanceEnabled = tapToAdvanceEnabled,
             onUserInteraction = onInteraction,
+            onBeadLaunched = viewModel::onBeadLaunched,
         ),
     ) {
         TesbihBeadCanvas(
@@ -259,6 +275,10 @@ private fun TesbihStrandPane(
             palette = palette,
             beadDiameterPx = beadDiameterPx,
             onPhysicsEvents = onPhysicsEvents,
+            wearEnabled = wearEnabled,
+            wearStage = wearStage,
+            wearSeed = wearSeed,
+            wearAlgorithmVersion = wearAlgorithmVersion,
             modifier = Modifier.fillMaxSize(),
         )
     }

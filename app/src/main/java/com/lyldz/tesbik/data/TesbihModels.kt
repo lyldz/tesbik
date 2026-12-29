@@ -1,5 +1,8 @@
 package com.lyldz.tesbik.data
 
+import com.lyldz.tesbik.domain.BeadWearModel
+import com.lyldz.tesbik.domain.WearCounters
+
 enum class BeadMaterial(val displayName: String, val shortName: String) {
     KEHRIBAR("Sıkma Kehribar", "Kehribar"),
     INCI("Doğal İnci", "İnci"),
@@ -36,5 +39,8 @@ data class TesbihUiState(
     val leftHandMode: Boolean = false,
     val showArabic: Boolean = true,
     val tapToAdvanceEnabled: Boolean = true,
+    val wearEnabled: Boolean = true,
+    val wearAlgorithmVersion: Int = BeadWearModel.WEAR_ALGORITHM_VERSION,
+    val wearCounters: WearCounters = WearCounters(),
     val isLoaded: Boolean = false
 )

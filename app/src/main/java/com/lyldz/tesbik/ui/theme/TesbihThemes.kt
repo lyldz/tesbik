@@ -24,6 +24,8 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
 import com.lyldz.tesbik.data.BeadMaterial
+import com.lyldz.tesbik.domain.WearMarkWeights
+import com.lyldz.tesbik.domain.WearMotif
 import kotlin.math.min
 
 /**
@@ -279,6 +281,198 @@ fun paletteFor(material: BeadMaterial): TesbihPalette = when (material) {
     BeadMaterial.OLTU -> OltuPalette
     BeadMaterial.KUKA -> KukaPalette
     BeadMaterial.YESIM -> YesimPalette
+}
+
+/**
+ * Explicit material wear recipe used by the bead canvas. Every surface has
+ * its own dullness, colour deepening/shift, edge wear emphasis, mark-family
+ * weights and grayscale-distinct [motif].
+ */
+@Immutable
+data class WearProfile(
+    val material: BeadMaterial,
+    val motif: WearMotif,
+    val dullness: Float,
+    val darken: Float,
+    val colorShift: Float,
+    val edgeWear: Float,
+    val scratchWeight: Float,
+    val chipWeight: Float,
+    val flakeWeight: Float,
+    val peelWeight: Float,
+    val crackWeight: Float,
+    val stainWeight: Float,
+    val matteColor: Color,
+    val patinaColor: Color,
+    val deepenColor: Color,
+    val edgeTint: Color,
+    val scratchColor: Color,
+    val crackColor: Color,
+    val chipColor: Color,
+    val flakeColor: Color,
+    val peelColor: Color,
+    val stainColor: Color,
+    val summary: String,
+) {
+    val markWeights: WearMarkWeights
+        get() = WearMarkWeights(
+            scratch = scratchWeight,
+            chip = chipWeight,
+            flake = flakeWeight,
+            peel = peelWeight,
+            crack = crackWeight,
+            stain = stainWeight,
+        )
+}
+
+// 1) Sıkma Kehribar: polish loss -> matte, fine curved scratch web, rounded
+//    darkened edges, deepening cognac colour and sparse hairline cracks.
+//    Deliberately no chipping/flaking/peeling weights.
+private val KehribarWearProfile = WearProfile(
+    material = BeadMaterial.KEHRIBAR,
+    motif = WearMotif.AMBER_SCRATCH_HAZE,
+    dullness = 0.85f,
+    darken = 0.65f,
+    colorShift = 0.45f,
+    edgeWear = 0.55f,
+    scratchWeight = 0.52f,
+    chipWeight = 0f,
+    flakeWeight = 0f,
+    peelWeight = 0f,
+    crackWeight = 0.16f,
+    stainWeight = 0.32f,
+    matteColor = Color(0xFFB58A55),
+    patinaColor = Color(0xFF8A4A16),
+    deepenColor = Color(0xFF3E1905),
+    edgeTint = Color(0xFF6E3C12),
+    scratchColor = Color(0xFFF3C987),
+    crackColor = Color(0xFF2A1002),
+    chipColor = Color(0xFF4E2408),
+    flakeColor = Color(0xFFE8C48F),
+    peelColor = Color(0xFF7A4A20),
+    stainColor = Color(0xFF5A2A0C),
+    summary = "Cila kaybı, matlaşma, ince çizik ağı, kenarlarda yuvarlanma, koyulaşma, ince çatlaklar; dökülme yok.",
+)
+
+// 2) Doğal İnci: gloss loss, nacre flakes peeling off, whitish edge abrasion
+//    and matte yellowish staining.
+private val InciWearProfile = WearProfile(
+    material = BeadMaterial.INCI,
+    motif = WearMotif.NACRE_FLAKE,
+    dullness = 0.72f,
+    darken = 0.18f,
+    colorShift = 0.72f,
+    edgeWear = 0.82f,
+    scratchWeight = 0.12f,
+    chipWeight = 0.10f,
+    flakeWeight = 0.56f,
+    peelWeight = 0f,
+    crackWeight = 0f,
+    stainWeight = 0.22f,
+    matteColor = Color(0xFFD8CBB2),
+    patinaColor = Color(0xFFE3D2A4),
+    deepenColor = Color(0xFFB8A57C),
+    edgeTint = Color(0xFFFFFDF4),
+    scratchColor = Color(0xFF8E816C),
+    crackColor = Color(0xFF8C7A5C),
+    chipColor = Color(0xFFC9B993),
+    flakeColor = Color(0xFFFFFCF2),
+    peelColor = Color(0xFFE8D9B4),
+    stainColor = Color(0xFFD8BE79),
+    summary = "Parlaklık azalması, sedef pul pul kalkması/dökülmesi, kenarlarda beyazımsı aşınma, mat sarımtırak lekeler.",
+)
+
+// 3) Oltu Taşı: soft stone with the strongest edge damage — dust/matte grey-
+//    green patches, rim nicks/chips and patchy gloss loss.
+private val OltuWearProfile = WearProfile(
+    material = BeadMaterial.OLTU,
+    motif = WearMotif.STONE_CHIP,
+    dullness = 0.78f,
+    darken = 0.25f,
+    colorShift = 0.70f,
+    edgeWear = 1.0f,
+    scratchWeight = 0.10f,
+    chipWeight = 0.55f,
+    flakeWeight = 0f,
+    peelWeight = 0f,
+    crackWeight = 0.07f,
+    stainWeight = 0.28f,
+    matteColor = Color(0xFF7E8A80),
+    patinaColor = Color(0xFF5E6B60),
+    deepenColor = Color(0xFF202824),
+    edgeTint = Color(0xFF9BA79C),
+    scratchColor = Color(0xFFB9C4BC),
+    crackColor = Color(0xFF0B100E),
+    chipColor = Color(0xFF323D36),
+    flakeColor = Color(0xFF8E9A91),
+    peelColor = Color(0xFF4A554E),
+    stainColor = Color(0xFF6F7C70),
+    summary = "Tozlanma, mat gri-yeşil lekeler, kenarlarda çentik ve küçük kırılmalar, yer yer parlaklık kaybı.",
+)
+
+// 4) Kuka Ağacı: opened grain, long longitudinal splits/fibres, mat brown
+//    peeling patches and friction grooves.
+private val KukaWearProfile = WearProfile(
+    material = BeadMaterial.KUKA,
+    motif = WearMotif.WOOD_GRAIN_SPLIT,
+    dullness = 0.88f,
+    darken = 0.35f,
+    colorShift = 0.50f,
+    edgeWear = 0.58f,
+    scratchWeight = 0.18f,
+    chipWeight = 0f,
+    flakeWeight = 0f,
+    peelWeight = 0.28f,
+    crackWeight = 0.42f,
+    stainWeight = 0.12f,
+    matteColor = Color(0xFF9A7A58),
+    patinaColor = Color(0xFF7A5534),
+    deepenColor = Color(0xFF3A2210),
+    edgeTint = Color(0xFFC49563),
+    scratchColor = Color(0xFF3A1F0C),
+    crackColor = Color(0xFF1E0F05),
+    chipColor = Color(0xFF3E2412),
+    flakeColor = Color(0xFFB4875A),
+    peelColor = Color(0xFF8C633E),
+    stainColor = Color(0xFF5E3D20),
+    summary = "Damarların açılması, lif lif ayrılma ve ince çatlaklar, mat kahverengi soyulma/dökülme, oyuk ve sürtünme izleri.",
+)
+
+// 5) Zümrüt Yeşim: loss of the greasy shine, straight needle/network scratches,
+//    small nicks and light edge whitening.
+private val YesimWearProfile = WearProfile(
+    material = BeadMaterial.YESIM,
+    motif = WearMotif.JADE_NEEDLE,
+    dullness = 0.70f,
+    darken = 0.15f,
+    colorShift = 0.22f,
+    edgeWear = 0.72f,
+    scratchWeight = 0.58f,
+    chipWeight = 0.22f,
+    flakeWeight = 0f,
+    peelWeight = 0f,
+    crackWeight = 0.13f,
+    stainWeight = 0.07f,
+    matteColor = Color(0xFF6FA98E),
+    patinaColor = Color(0xFF4E8B72),
+    deepenColor = Color(0xFF0A3527),
+    edgeTint = Color(0xFFD9EFE2),
+    scratchColor = Color(0xFFDDF4E8),
+    crackColor = Color(0xFF072A1E),
+    chipColor = Color(0xFF0E4634),
+    flakeColor = Color(0xFFBFE6D3),
+    peelColor = Color(0xFF2C6A51),
+    stainColor = Color(0xFF8AB49F),
+    summary = "İğne çizikler ve ağsı çizik deseni, küçük çentikler, yağlı-parlak görüntü kaybı, kenarlarda hafif beyazlama.",
+)
+
+/** Returns the explicit wear recipe for [material]. */
+fun wearProfileFor(material: BeadMaterial): WearProfile = when (material) {
+    BeadMaterial.KEHRIBAR -> KehribarWearProfile
+    BeadMaterial.INCI -> InciWearProfile
+    BeadMaterial.OLTU -> OltuWearProfile
+    BeadMaterial.KUKA -> KukaWearProfile
+    BeadMaterial.YESIM -> YesimWearProfile
 }
 
 /** Ordered material list used by the settings sheet. */

@@ -27,6 +27,8 @@ import kotlin.math.abs
  *   bead strip are accepted.
  * - Every touch down refreshes the idle / keep-screen-on timer via
  *   [onUserInteraction].
+ * - [onBeadLaunched] fires only when a gesture actually spawns a forward (+1)
+ *   bead, so the ViewModel can tag it with the material active at touch time.
  */
 @Composable
 fun Modifier.tesbihGestures(
@@ -34,9 +36,11 @@ fun Modifier.tesbihGestures(
     gapPx: Float,
     tapToAdvanceEnabled: Boolean,
     onUserInteraction: () -> Unit,
+    onBeadLaunched: () -> Unit = {},
 ): Modifier {
     val currentTapEnabled by rememberUpdatedState(tapToAdvanceEnabled)
     val currentOnInteraction by rememberUpdatedState(onUserInteraction)
+    val currentOnBeadLaunched by rememberUpdatedState(onBeadLaunched)
     val safeGapPx = remember(gapPx) { gapPx.coerceAtLeast(1f) }
 
     return pointerInput(physicsEngine, safeGapPx) {
@@ -90,6 +94,7 @@ fun Modifier.tesbihGestures(
             }
 
             if (dragging) {
+                val inFlightBefore = physicsEngine.snapshot.inFlightBeads.size
                 if (canceled) {
                     physicsEngine.updateDrag(0f)
                     physicsEngine.onDragEnd(0f)
@@ -97,8 +102,17 @@ fun Modifier.tesbihGestures(
                     val velocityGapPerSec = tracker.calculateVelocity().y / safeGapPx
                     physicsEngine.onDragEnd(velocityGapPerSec)
                 }
+                val inFlightAfter = physicsEngine.snapshot.inFlightBeads
+                if (inFlightAfter.size > inFlightBefore && inFlightAfter.last().direction > 0) {
+                    currentOnBeadLaunched()
+                }
             } else if (released && !canceled && currentTapEnabled) {
+                val inFlightBefore = physicsEngine.snapshot.inFlightBeads.size
                 physicsEngine.triggerTapAdvance()
+                val inFlightAfter = physicsEngine.snapshot.inFlightBeads
+                if (inFlightAfter.size > inFlightBefore && inFlightAfter.last().direction > 0) {
+                    currentOnBeadLaunched()
+                }
             }
         }
     }
