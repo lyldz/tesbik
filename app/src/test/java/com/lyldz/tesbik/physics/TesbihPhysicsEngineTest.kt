@@ -65,7 +65,8 @@ class TesbihPhysicsEngineTest {
         assertEquals(1, engine.snapshot.inFlightBeads.size)
         val flying = engine.snapshot.inFlightBeads.single()
         assertEquals(1, flying.direction)
-        assertEquals(0f, flying.progress, 1e-5f)
+        assertEquals(0.45f, flying.progress, 1e-5f)
+        assertEquals(0.45f, flying.startProgress, 1e-5f)
         assertEquals(6, flying.beadNumber)
         assertFalse(flying.hasDurakAfter)
 
@@ -335,8 +336,8 @@ class TesbihPhysicsEngineTest {
         }
         assertTrue("Collision should occur", collision != null)
         assertTrue(
-            "Lower recoil $initialRecoil should be between 2 and 6 dp",
-            initialRecoil in 2f..6f
+            "Lower recoil $initialRecoil should be within the configured recoil range",
+            initialRecoil in TesbihPhysicsEngine.MIN_RECOIL_DP..TesbihPhysicsEngine.MAX_RECOIL_DP
         )
         assertEquals(0f, engine.snapshot.upperRecoilDp, 1e-4f)
 
@@ -345,7 +346,7 @@ class TesbihPhysicsEngineTest {
         assertTrue(decayed.none { it.kind == PhysicsEventKind.COUNT_CHANGED })
         val midRecoil = engine.snapshot.lowerRecoilDp
         assertTrue("Recoil should decay, was $initialRecoil then $midRecoil", kotlin.math.abs(midRecoil) < initialRecoil)
-        assertTrue(midRecoil in -6f..6f)
+        assertTrue(midRecoil in -TesbihPhysicsEngine.MAX_RECOIL_DP..TesbihPhysicsEngine.MAX_RECOIL_DP)
 
         // Within one second it settles back to rest.
         stepFor(engine, 1.0f, dt)
@@ -374,8 +375,8 @@ class TesbihPhysicsEngineTest {
         }
         assertTrue(found)
         assertTrue(
-            "Upper recoil $initialUpper should be between -6 and -2 dp",
-            initialUpper in -6f..-2f
+            "Upper recoil $initialUpper should be within the configured recoil range",
+            initialUpper in -TesbihPhysicsEngine.MAX_RECOIL_DP..-TesbihPhysicsEngine.MIN_RECOIL_DP
         )
         assertEquals(0f, engine.snapshot.lowerRecoilDp, 1e-4f)
 
@@ -403,5 +404,82 @@ class TesbihPhysicsEngineTest {
         }
         assertTrue(counted)
         assertEquals(1, engine.snapshot.counter)
+    }
+
+    @Test
+    fun releaseFrom55Percent_startsAtHeldProgressWithoutRewinding() {
+        val engine = TesbihPhysicsEngine()
+        engine.configure(5, 0, 99)
+        engine.updateDrag(0.55f)
+        engine.onDragEnd(0f)
+
+        val flying = engine.snapshot.inFlightBeads.single()
+        assertTrue(
+            "Bead released at 55% must start at held progress, was ${flying.progress}",
+            flying.progress >= 0.54f
+        )
+        assertEquals(0.55f, flying.progress, 1e-4f)
+        assertEquals(0.55f, flying.startProgress, 1e-4f)
+
+        // After a small step it must still be moving forward, never rewind.
+        val before = flying.progress
+        engine.step(1f / 120f)
+        val after = engine.snapshot.inFlightBeads.singleOrNull()
+        if (after != null) {
+            assertTrue("Bead must not rewind: before=$before after=${after.progress}", after.progress >= before)
+            assertEquals(0.55f, after.startProgress, 1e-4f)
+        }
+    }
+
+    @Test
+    fun inFlightBeadAcceleratesAndFastReleaseHasHigherImpactThanSlow() {
+        val dt = 0.004f
+
+        val slow = TesbihPhysicsEngine()
+        slow.configure(0, 0, 99)
+        slow.updateDrag(0.5f)
+        slow.onDragEnd(0f)
+        val initialSpeed = slow.snapshot.inFlightBeads.single().velocity
+
+        var peakSpeed = initialSpeed
+        var slowImpact = -1f
+        var slowElapsed = 0f
+        var i = 0
+        while (i < 300 && slowImpact < 0f) {
+            val events = slow.step(dt)
+            slowElapsed += dt
+            slow.snapshot.inFlightBeads.firstOrNull()?.let { bead ->
+                if (bead.velocity > peakSpeed) peakSpeed = bead.velocity
+            }
+            val count = events.firstOrNull { it.kind == PhysicsEventKind.COUNT_CHANGED }
+            if (count != null) slowImpact = count.impactSpeedNormalized
+            i++
+        }
+        assertTrue("Slow release should collide", slowImpact >= 0f)
+        assertTrue(
+            "In-flight speed should accelerate from $initialSpeed, peak=$peakSpeed",
+            peakSpeed > initialSpeed + 0.5f
+        )
+        assertTrue(
+            "Flight should stay crisp (~85-160ms), took $slowElapsed s",
+            slowElapsed in 0.04f..0.24f
+        )
+
+        val fast = TesbihPhysicsEngine()
+        fast.configure(0, 0, 99)
+        fast.updateDrag(0.5f)
+        fast.onDragEnd(9f)
+        var fastImpact = -1f
+        i = 0
+        while (i < 300 && fastImpact < 0f) {
+            val count = fast.step(dt).firstOrNull { it.kind == PhysicsEventKind.COUNT_CHANGED }
+            if (count != null) fastImpact = count.impactSpeedNormalized
+            i++
+        }
+        assertTrue("Fast release should collide", fastImpact >= 0f)
+        assertTrue(
+            "Fast release impact $fastImpact should exceed slow release impact $slowImpact",
+            fastImpact > slowImpact
+        )
     }
 }
