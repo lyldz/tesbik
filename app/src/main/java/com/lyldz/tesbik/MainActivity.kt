@@ -20,7 +20,11 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
@@ -30,6 +34,7 @@ import com.lyldz.tesbik.data.TesbihUiState
 import com.lyldz.tesbik.domain.BeadWearModel
 import com.lyldz.tesbik.physics.PhysicsEvent
 import com.lyldz.tesbik.ui.canvas.BEAD_DIAMETER_SCREEN_FRACTION
+import com.lyldz.tesbik.ui.canvas.BEAD_HEIGHT_SCREEN_FRACTION
 import com.lyldz.tesbik.ui.canvas.BEAD_STEP_TRAVEL_RATIO
 import com.lyldz.tesbik.ui.canvas.TesbihBeadCanvas
 import com.lyldz.tesbik.ui.canvas.tesbihGestures
@@ -108,7 +113,15 @@ private fun TesbihHome(
     val screenWidthPx = remember(configuration.screenWidthDp, density) {
         with(density) { configuration.screenWidthDp.dp.toPx() }
     }
-    val beadDiameterPx = screenWidthPx * BEAD_DIAMETER_SCREEN_FRACTION
+    val screenHeightPx = remember(configuration.screenHeightDp, density) {
+        with(density) { configuration.screenHeightDp.dp.toPx() }
+    }
+    // Large, substantial beads that keep ~6 full beads plus clipped edge beads
+    // visible on both tall and classic phone aspect ratios.
+    val beadDiameterPx = minOf(
+        screenWidthPx * BEAD_DIAMETER_SCREEN_FRACTION,
+        screenHeightPx * BEAD_HEIGHT_SCREEN_FRACTION,
+    )
     // Finger travel for one bead step across the gap (gap + bead diameter).
     val gapPx = beadDiameterPx * BEAD_STEP_TRAVEL_RATIO
 
@@ -121,15 +134,70 @@ private fun TesbihHome(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(
-                Brush.verticalGradient(
-                    colors = listOf(
-                        palette.backgroundTop,
-                        palette.background,
-                        palette.backgroundBottom,
-                    ),
-                ),
-            ),
+            .drawWithCache {
+                val w = size.width
+                val h = size.height
+                val base = Brush.verticalGradient(
+                    0.00f to palette.backgroundTop,
+                    0.52f to palette.background,
+                    1.00f to palette.backgroundBottom,
+                    startY = 0f,
+                    endY = h,
+                )
+                // Warm radial spotlight centred on the strand / active gap.
+                val spotCenter = Offset(
+                    x = w * (if (state.leftHandMode) 0.21f else 0.79f),
+                    y = h * 0.47f,
+                )
+                val warmBase = Color(0xFF1C120A).copy(alpha = 0.30f)
+                val warmLight = lerp(palette.beadLight, Color(0xFFFFB86B), 0.50f)
+                val warmAccent = lerp(palette.accent, Color(0xFFFFC978), 0.45f)
+                val spotlight = Brush.radialGradient(
+                    0.00f to warmLight.copy(alpha = 0.17f),
+                    0.26f to warmAccent.copy(alpha = 0.085f),
+                    0.58f to palette.background.copy(alpha = 0.02f),
+                    1.00f to Color.Transparent,
+                    center = spotCenter,
+                    radius = maxOf(w, h) * 0.62f,
+                )
+                // Softly darker text side so the spotlight reads as a focal pool.
+                val sideScrim = Brush.horizontalGradient(
+                    colors = if (state.leftHandMode) {
+                        listOf(
+                            Color.Transparent,
+                            Color.Transparent,
+                            Color.Black.copy(alpha = 0.14f),
+                            Color.Black.copy(alpha = 0.30f),
+                        )
+                    } else {
+                        listOf(
+                            Color.Black.copy(alpha = 0.30f),
+                            Color.Black.copy(alpha = 0.14f),
+                            Color.Transparent,
+                            Color.Transparent,
+                        )
+                    },
+                    startX = 0f,
+                    endX = w,
+                )
+                val vignette = Brush.verticalGradient(
+                    0.00f to Color.Black.copy(alpha = 0.42f),
+                    0.15f to Color.Black.copy(alpha = 0.11f),
+                    0.32f to Color.Transparent,
+                    0.70f to Color.Transparent,
+                    0.86f to Color.Black.copy(alpha = 0.12f),
+                    1.00f to Color.Black.copy(alpha = 0.46f),
+                    startY = 0f,
+                    endY = h,
+                )
+                onDrawBehind {
+                    drawRect(base)
+                    drawRect(warmBase)
+                    drawRect(spotlight)
+                    drawRect(sideScrim)
+                    drawRect(vignette)
+                }
+            },
     ) {
         Row(modifier = Modifier.fillMaxSize()) {
             val controlPane: @Composable (Modifier) -> Unit = { modifier ->
