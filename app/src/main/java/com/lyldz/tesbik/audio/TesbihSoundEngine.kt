@@ -17,8 +17,9 @@ import java.util.Collections
  * loaded bank never crashes or plays silence. Normal bead hits use priority 1;
  * milestone/round-complete durak hits use priority 2 and a clearer baseline
  * level. The independent separator landing ([playDurakLanded]) reuses the
- * durak clips at a softer level and stops/skips any overlapping durak stream
- * so a bead collision and a separator landing never stack two durak clips.
+ * durak clips at a softer level and rate-limits very close triggers so a bead
+ * collision and a separator landing never clip or stack two durak clips; it
+ * never stops the preceding stream mid-ring.
  * Selection, shuffled no-repeat order, micro pitch and level variation live in
  * [BeadSampleSelector].
  *
@@ -154,8 +155,10 @@ class TesbihSoundEngine(context: Context? = null) {
 
     /**
      * Plays the softer second tick when the independent durak/separator lands
-     * on the lower stack. Never stacks on top of a just-played milestone durak:
-     * any active durak stream is stopped and a very close event is skipped.
+     * on the lower stack. A very close event (within 70 ms of the previous
+     * durak start) is skipped so rapid double triggers stay suppressed, and any
+     * preceding durak/bead stream is left to ring out uncut instead of being
+     * stopped abruptly.
      */
     fun playDurakLanded(impactSpeedNormalized: Float) {
         if (released) return
@@ -179,14 +182,6 @@ class TesbihSoundEngine(context: Context? = null) {
                 }
                 val selection = selector.selectDurakLanded(impact, sampleIds.size)
                 val sampleId = firstLoadedSampleId(sampleIds, selection.clipIndex) ?: return
-                if (activeDurakStreamId != 0) {
-                    try {
-                        pool.stop(activeDurakStreamId)
-                    } catch (_: Throwable) {
-                        // Ignore a stale stream id.
-                    }
-                    activeDurakStreamId = 0
-                }
                 val streamId = pool.play(
                     sampleId,
                     selection.volume,

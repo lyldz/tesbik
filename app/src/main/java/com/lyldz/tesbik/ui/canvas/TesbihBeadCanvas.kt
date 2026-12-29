@@ -79,9 +79,26 @@ private const val IMAME_SEAT_EXTRA_RATIO = 0.40f
 /** Imame height in bead diameters. */
 private const val IMAME_HEIGHT_RATIO = 1.72f
 
-/** Sculpted horizontal divider disk proportions, in bead diameters. */
-private const val DIVIDER_RX_RATIO = 0.52f
-private const val DIVIDER_RY_RATIO = 0.16f
+/**
+ * Sculpted horizontal divider disk proportions, in bead diameters. Clearly
+ * smaller than a bead (was 0.52 / 0.16): the disk spans 0.70 D x 0.22 D and sits
+ * centred in the engine's 0.40 D separator seam (`DURAK_SEAM_EXTRA_D`, seat at
+ * `DURAK_BEAD_HALF_D + DURAK_SEAM_EXTRA_D * 0.5f`), leaving an equal
+ * (0.40 - 2 * 0.11) / 2 = 0.09 D gap to the bead above and the bead below, so
+ * the ring reads as a delicate loose separator and never looks welded on.
+ */
+internal const val DIVIDER_RX_RATIO = 0.35f
+internal const val DIVIDER_RY_RATIO = 0.11f
+
+/** Reeded ribs across the divider face; scales down with the narrower disk. */
+private const val DIVIDER_RIB_COUNT = 10
+
+/** Stroke/rib widths as fractions of the disk half-height so they scale with it. */
+private const val DIVIDER_GROOVE_W_RY = 0.0625f
+private const val DIVIDER_RIB_W_RY = 0.10f
+private const val DIVIDER_RIB_NODE_R_RY = 0.0406f
+private const val DIVIDER_RIM_W_RY = 0.10625f
+private const val DIVIDER_BOSS_RING_W_RY = 0.06875f
 
 /** Stage-change crossfade only; there is no per-count continuous animation. */
 private const val WEAR_TRANSITION_MS = 200
@@ -1982,8 +1999,13 @@ private fun DrawScope.drawDividerDisk(
         size = faceSize,
     )
 
-    // 4) reeded / ribbed metal face: grooves + lit ridges following the oval
-    val fluteCount = 14
+    // 4) reeded / ribbed metal face: grooves + lit ridges following the oval.
+    //    Count and widths scale down with the smaller disk so the ribs stay
+    //    crisp and delicate instead of turning into a bulky block.
+    val fluteCount = DIVIDER_RIB_COUNT
+    val grooveW = ry * DIVIDER_GROOVE_W_RY
+    val ribW = ry * DIVIDER_RIB_W_RY
+    val ribNodeR = ry * DIVIDER_RIB_NODE_R_RY
     val halfSpan = (Math.PI.toFloat() * 0.5f) * 0.93f
     for (k in 0 until fluteCount - 1) {
         val t = ((k + 1f) / fluteCount) * 2f - 1f
@@ -1994,7 +2016,7 @@ private fun DrawScope.drawDividerDisk(
             color = palette.durakGroove.copy(alpha = 0.52f),
             start = Offset(x, cy - extent),
             end = Offset(x, cy + extent),
-            strokeWidth = d * 0.010f,
+            strokeWidth = grooveW,
             cap = StrokeCap.Round,
         )
     }
@@ -2018,17 +2040,18 @@ private fun DrawScope.drawDividerDisk(
             ),
             start = Offset(x, cy - extent),
             end = Offset(x, cy + extent),
-            strokeWidth = d * 0.016f,
+            strokeWidth = ribW,
             cap = StrokeCap.Round,
         )
         drawCircle(
             color = palette.durakLight.copy(alpha = 0.58f * lit),
-            radius = d * 0.0065f,
+            radius = ribNodeR,
             center = Offset(x, cy - extent * 0.55f),
         )
     }
 
     // 5) outer bevel rings: crisp lit-side highlight + shadow-side shade
+    val rimW = ry * DIVIDER_RIM_W_RY
     val rimStart = if (lightFromRight) -68f else 112f
     drawArc(
         color = palette.durakLight.copy(alpha = 0.90f),
@@ -2037,7 +2060,7 @@ private fun DrawScope.drawDividerDisk(
         useCenter = false,
         topLeft = Offset(cx - rx * 0.88f, cy - ry * 0.88f),
         size = Size(rx * 1.76f, ry * 1.76f),
-        style = Stroke(width = d * 0.017f, cap = StrokeCap.Round),
+        style = Stroke(width = rimW, cap = StrokeCap.Round),
     )
     val shadeStart = if (lightFromRight) 112f else -68f
     drawArc(
@@ -2047,7 +2070,7 @@ private fun DrawScope.drawDividerDisk(
         useCenter = false,
         topLeft = Offset(cx - rx * 0.84f, cy - ry * 0.82f),
         size = Size(rx * 1.68f, ry * 1.64f),
-        style = Stroke(width = d * 0.017f, cap = StrokeCap.Round),
+        style = Stroke(width = rimW, cap = StrokeCap.Round),
     )
 
     // 6) centered raised boss + cord bore threading the disk
@@ -2085,7 +2108,7 @@ private fun DrawScope.drawDividerDisk(
         color = palette.durakLight.copy(alpha = 0.62f),
         topLeft = Offset(cx - bossRx * 0.78f, cy - bossRy * 0.78f),
         size = Size(bossRx * 1.56f, bossRy * 1.56f),
-        style = Stroke(width = d * 0.011f, cap = StrokeCap.Round),
+        style = Stroke(width = ry * DIVIDER_BOSS_RING_W_RY, cap = StrokeCap.Round),
     )
 
     // 7) bright specular kiss on the lit upper shoulder

@@ -1,10 +1,8 @@
 package com.lyldz.tesbik.physics
 
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import kotlin.math.abs
 
 class TesbihPhysicsWeightedTest {
 
@@ -27,55 +25,117 @@ class TesbihPhysicsWeightedTest {
         engine.onDragEnd(releaseVelocity)
     }
 
-    @Test
-    fun strongFlickCarriesMomentumAcrossBeadsAndDecelerates() {
+    private fun assertSinglePullCountsExactlyOnce(
+        target: Int?,
+        startCounter: Int,
+        progress: Float,
+        releaseVelocity: Float,
+        expectedDelta: Int = if (progress >= 0f) 1 else -1
+    ) {
         val engine = TesbihPhysicsEngine()
-        engine.configure(0, 0, 99)
-        pull(engine, 0.5f, 20f)
-
-        val first = engine.snapshot.inFlightBeads.single()
-        assertFalse("the directly released bead is not a glide-only bead", first.isGlide)
-        assertTrue("flick momentum should be exposed", engine.snapshot.momentum > 0f)
-
-        val counts = ArrayList<PhysicsEvent>()
-        var glideSeen = false
-        val impacts = ArrayList<Float>()
-        var i = 0
-        while (i < 600 && counts.size < 20) {
-            val events = engine.step(1f / 60f)
-            if (engine.snapshot.inFlightBeads.any { it.isGlide }) glideSeen = true
-            for (event in events) {
-                if (event.kind == PhysicsEventKind.COUNT_CHANGED) {
-                    counts.add(event)
-                    impacts.add(event.impactSpeedNormalized)
-                }
-            }
-            i++
-        }
-        assertTrue("flick should glide through multiple beads, got ${counts.size}", counts.size >= 4)
-        assertTrue("momentum should spawn glide beads", glideSeen)
-        assertEquals(listOf(1, 2, 3), counts.take(3).map { it.newCounter })
-        assertTrue(
-            "later glide impacts should be lighter than the initial hit",
-            impacts.last() < impacts.first()
+        engine.configure(startCounter, 0, target)
+        pull(engine, progress, releaseVelocity)
+        assertEquals(
+            "one pull spawns exactly one bead (target=$target, vel=$releaseVelocity)",
+            1,
+            engine.snapshot.inFlightBeads.size
         )
+
+        val events = ArrayList<PhysicsEvent>()
+        var elapsed = 0f
+        val dt = 1f / 60f
+        while (elapsed < 6f) {
+            events += engine.step(dt)
+            elapsed += dt
+        }
+        val counts = events.filter { it.kind == PhysicsEventKind.COUNT_CHANGED }
+        assertEquals(
+            "one gesture must count at most one bead (target=$target, vel=$releaseVelocity)",
+            1,
+            counts.size
+        )
+        assertEquals("count delta", expectedDelta, counts.single().delta)
         assertTrue(
-            "momentum should decay as beads land",
-            engine.snapshot.momentum < first.velocity
+            "no bead may remain in flight after the single pull settles",
+            engine.snapshot.inFlightBeads.isEmpty()
+        )
+        assertEquals(
+            "counter after the single pull (target=$target, vel=$releaseVelocity)",
+            startCounter + expectedDelta,
+            engine.snapshot.counter
+        )
+        // Extra idle time must not spawn or count anything further.
+        val idle = stepFor(engine, 8f, dt)
+        assertTrue(
+            "no runaway count after settling (target=$target, vel=$releaseVelocity): $idle",
+            idle.none { it.kind == PhysicsEventKind.COUNT_CHANGED }
+        )
+        assertTrue(engine.snapshot.inFlightBeads.isEmpty())
+    }
+
+    @Test
+    fun strongFlickSpawnsOnlyOneBeadAndNeverSelfSlides() {
+        assertSinglePullCountsExactlyOnce(
+            target = 99,
+            startCounter = 0,
+            progress = 0.5f,
+            releaseVelocity = 20f
         )
     }
 
     @Test
-    fun strongFlickFrom33GlidesTo66AndSnapsAtDivider() {
+    fun extremeFlickInFreeModeNeverRunsAway() {
+        assertSinglePullCountsExactlyOnce(
+            target = null,
+            startCounter = 0,
+            progress = 0.6f,
+            releaseVelocity = 100f
+        )
+        assertSinglePullCountsExactlyOnce(
+            target = null,
+            startCounter = 10,
+            progress = 0.9f,
+            releaseVelocity = 500f
+        )
+    }
+
+    @Test
+    fun strongFlickFrom33CountsOnly34AndNeverGlidesTo66() {
         val engine = TesbihPhysicsEngine()
         engine.configure(33, 0, 99)
         pull(engine, 0.5f, 30f)
 
         val counters = ArrayList<Int>()
-        var snapAtDivider = 0f
         var elapsed = 0f
         val dt = 1f / 60f
-        while (elapsed < 16f) {
+        while (elapsed < 10f) {
+            val events = engine.step(dt)
+            elapsed += dt
+            for (event in events) {
+                if (event.kind == PhysicsEventKind.COUNT_CHANGED) {
+                    counters.add(event.newCounter)
+                }
+            }
+        }
+        assertEquals("only the pulled bead 34 is counted", listOf(34), counters)
+        assertEquals(34, engine.snapshot.counter)
+        assertTrue("no bead may pass on to the 66 divider", counters.none { it > 34 })
+        assertTrue("strand must be at rest after the single bead lands", engine.snapshot.inFlightBeads.isEmpty())
+        stepFor(engine, 3f, dt)
+        assertEquals("counter must stay at 34", 34, engine.snapshot.counter)
+    }
+
+    @Test
+    fun singleBeadLandingOnDividerStillFiresDampedSnap() {
+        val engine = TesbihPhysicsEngine()
+        engine.configure(65, 0, 99)
+        pull(engine, 0.5f, 30f)
+
+        val counters = ArrayList<Int>()
+        var snapAtDivider = 0f
+        val dt = 1f / 60f
+        var elapsed = 0f
+        while (elapsed < 2f) {
             val events = engine.step(dt)
             elapsed += dt
             for (event in events) {
@@ -86,18 +146,12 @@ class TesbihPhysicsWeightedTest {
                     }
                 }
             }
-            if (engine.snapshot.inFlightBeads.isEmpty() && counters.isNotEmpty() && engine.snapshot.momentum <= 0f) {
-                // Give the divider snap spring a moment to settle, then stop.
-                if (elapsed > 0.2f) break
-            }
         }
-        assertEquals("first counted bead after 33 is 34", 34, counters.first())
-        assertEquals("glide should stop exactly on the 66 divider", 66, counters.last())
-        assertEquals("33 beads from 34..66", 33, counters.size)
-        assertTrue("no bead should pass the 66 divider", counters.none { it > 66 })
+        assertEquals("one pull from 65 counts only 66", listOf(66), counters)
         assertEquals(66, engine.snapshot.counter)
         assertTrue("divider snap pulse should fire at 66, was $snapAtDivider", snapAtDivider > 0.2f)
-        assertTrue("glide chain should end at the divider", engine.snapshot.inFlightBeads.isEmpty())
+        assertTrue("no bead remains after landing", engine.snapshot.inFlightBeads.isEmpty())
+        assertTrue("no further counts after landing", counters.none { it > 66 })
 
         // The weighted snap decays smoothly back to rest.
         stepFor(engine, 1.2f, dt)
@@ -108,7 +162,7 @@ class TesbihPhysicsWeightedTest {
     }
 
     @Test
-    fun upwardFlickSettlesAtPrevious33Divider() {
+    fun upwardFlickCountsOnlyOneBeadAndNeverSlidesToPreviousDivider() {
         val engine = TesbihPhysicsEngine()
         engine.configure(66, 0, 99)
         pull(engine, -0.5f, -30f)
@@ -116,7 +170,7 @@ class TesbihPhysicsWeightedTest {
         val counters = ArrayList<Int>()
         var elapsed = 0f
         val dt = 1f / 60f
-        while (elapsed < 16f) {
+        while (elapsed < 10f) {
             val events = engine.step(dt)
             elapsed += dt
             for (event in events) {
@@ -124,12 +178,13 @@ class TesbihPhysicsWeightedTest {
                     counters.add(event.newCounter)
                 }
             }
-            if (engine.snapshot.inFlightBeads.isEmpty() && counters.isNotEmpty()) break
         }
-        assertEquals(65, counters.first())
-        assertEquals("upward flick should stop at the 33 divider", 33, counters.last())
-        assertEquals(33, engine.snapshot.counter)
-        assertTrue(counters.none { it < 33 })
+        assertEquals("only the pulled bead 65 is undone", listOf(65), counters)
+        assertEquals(65, engine.snapshot.counter)
+        assertTrue("upward flick must not glide down to the 33 divider", counters.none { it < 65 })
+        assertTrue(engine.snapshot.inFlightBeads.isEmpty())
+        stepFor(engine, 3f, dt)
+        assertEquals(65, engine.snapshot.counter)
     }
 
     @Test
@@ -182,10 +237,15 @@ class TesbihPhysicsWeightedTest {
         val engine = TesbihPhysicsEngine()
         engine.configure(0, 0, 99)
         pull(engine, 0.10f, 3.5f)
-        assertEquals(0f, engine.snapshot.momentum, 1e-5f)
         val events = stepFor(engine, 2f)
         assertEquals(1, events.count { it.kind == PhysicsEventKind.COUNT_CHANGED })
         assertEquals(1, engine.snapshot.counter)
-        assertTrue(abs(engine.snapshot.momentum) < 1e-5f)
+        assertTrue(engine.snapshot.inFlightBeads.isEmpty())
+
+        // And it stays put: no follow-up bead after the single landing.
+        val idle = stepFor(engine, 3f)
+        assertTrue(idle.none { it.kind == PhysicsEventKind.COUNT_CHANGED })
+        assertEquals(1, engine.snapshot.counter)
+        assertTrue(engine.snapshot.inFlightBeads.isEmpty())
     }
 }
