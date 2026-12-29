@@ -41,6 +41,7 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
@@ -62,6 +63,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.lyldz.tesbik.data.BeadMaterial
 import com.lyldz.tesbik.data.TesbihUiState
+import com.lyldz.tesbik.domain.RoundCheckpoints
+import com.lyldz.tesbik.domain.TesbihRoundModel
 import com.lyldz.tesbik.ui.theme.TesbihBeadSwatch
 import com.lyldz.tesbik.ui.theme.TesbihTheme
 import com.lyldz.tesbik.ui.theme.rememberReducedMotion
@@ -339,28 +342,14 @@ fun LeftControlPane(
             CounterDisplay(counter = state.counter, reducedMotion = reducedMotion)
             Spacer(Modifier.height(2.dp))
 
-            TargetAndMarkers(target = state.seriesMode.target, counter = state.counter)
-
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(26.dp),
-                contentAlignment = Alignment.Center,
-            ) {
-                if (state.completedRounds > 0) {
-                    Text(
-                        text = "${state.completedRounds}. tur",
-                        style = TextStyle(
-                            fontSize = 16.sp,
-                            lineHeight = 22.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = palette.accent,
-                            fontFeatureSettings = "tnum",
-                            textAlign = TextAlign.Center,
-                        ),
-                    )
-                }
-            }
+            val effectiveTarget = state.seriesMode.target ?: state.activeZikir.defaultTarget
+                ?.takeIf { state.activeZikir.isCustom }
+            RoundProgressSection(
+                target = effectiveTarget,
+                counter = state.counter,
+                completedRounds = state.completedRounds,
+                reducedMotion = reducedMotion,
+            )
         }
 
         Spacer(Modifier.height(8.dp))
@@ -626,12 +615,37 @@ private fun CounterDisplay(counter: Int, reducedMotion: Boolean) {
 }
 
 @Composable
-private fun TargetAndMarkers(target: Int?, counter: Int) {
+private fun RoundProgressSection(
+    target: Int?,
+    counter: Int,
+    completedRounds: Int,
+    reducedMotion: Boolean,
+) {
     val palette = TesbihTheme.palette
     val activeTarget = target?.takeIf { it > 0 }
-    Row(
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.Center,
+    val checkpoints = remember(activeTarget, counter, completedRounds) {
+        TesbihRoundModel.checkpoints(activeTarget, counter, completedRounds)
+    }
+    val pulse = remember { Animatable(0f) }
+    var lastCompleted by remember { mutableIntStateOf(completedRounds) }
+    LaunchedEffect(completedRounds) {
+        if (completedRounds > lastCompleted) {
+            lastCompleted = completedRounds
+            if (!reducedMotion) {
+                pulse.snapTo(1f)
+                pulse.animateTo(
+                    targetValue = 0f,
+                    animationSpec = tween(durationMillis = 300, easing = FastOutSlowInEasing),
+                )
+            }
+        } else {
+            lastCompleted = completedRounds
+        }
+    }
+
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center,
     ) {
         Text(
             text = if (activeTarget != null) "/ $activeTarget" else "Serbest",
@@ -643,28 +657,50 @@ private fun TargetAndMarkers(target: Int?, counter: Int) {
                 fontFeatureSettings = "tnum",
             ),
         )
-        if (activeTarget != null) {
-            Spacer(Modifier.width(12.dp))
-            SectionDiamonds(target = activeTarget, counter = counter)
+        if (checkpoints.blocks > 0) {
+            Spacer(Modifier.height(3.dp))
+            CheckpointDiamonds(
+                checkpoints = checkpoints,
+                modifier = Modifier.graphicsLayer {
+                    val p = pulse.value
+                    scaleX = 1f + 0.18f * p
+                    scaleY = 1f + 0.18f * p
+                },
+            )
         }
+        Spacer(Modifier.height(2.dp))
+        MilestoneFeedbackRow(
+            target = activeTarget,
+            counter = counter,
+            completedRounds = completedRounds,
+            checkpoints = checkpoints,
+            pulse = pulse,
+        )
     }
 }
 
 @Composable
-private fun SectionDiamonds(target: Int, counter: Int) {
+private fun CheckpointDiamonds(
+    checkpoints: RoundCheckpoints,
+    modifier: Modifier = Modifier,
+) {
     val palette = TesbihTheme.palette
-    val blocks = ((target + 32) / 33).coerceAtLeast(1)
-    val done = (counter / 33).coerceIn(0, blocks)
-
+    val blocks = checkpoints.blocks
     Canvas(
-        modifier = Modifier
-            .size(width = (blocks * 18).dp, height = 18.dp)
-            .semantics { contentDescription = "Bölüm göstergesi: $done / $blocks" },
+        modifier = modifier
+            .size(width = (blocks * 22).dp, height = 18.dp)
+            .semantics {
+                contentDescription = if (checkpoints.glowing) {
+                    "Bölüm göstergesi: $blocks / $blocks, tamamlandı"
+                } else {
+                    "Bölüm göstergesi: ${checkpoints.filled} / $blocks"
+                }
+            },
     ) {
-        val step = 18.dp.toPx()
-        val diamond = 10.5.dp.toPx()
+        val step = 22.dp.toPx()
+        val diamond = 11.dp.toPx()
         val cy = size.height / 2f
-        val strokeW = 1.8.dp.toPx()
+        val strokeW = 1.7.dp.toPx()
         for (i in 0 until blocks) {
             val cx = step * i + step / 2f
             val path = Path().apply {
@@ -674,13 +710,117 @@ private fun SectionDiamonds(target: Int, counter: Int) {
                 lineTo(cx - diamond / 2f, cy)
                 close()
             }
-            if (i < done) {
+            if (i < checkpoints.filled) {
+                if (checkpoints.glowing) {
+                    val haloRadius = diamond * 1.55f
+                    drawCircle(
+                        brush = Brush.radialGradient(
+                            0.00f to palette.accent.copy(alpha = 0.38f),
+                            0.48f to palette.accent.copy(alpha = 0.14f),
+                            1.00f to Color.Transparent,
+                            center = Offset(cx, cy),
+                            radius = haloRadius,
+                        ),
+                        radius = haloRadius,
+                        center = Offset(cx, cy),
+                    )
+                }
                 drawPath(path, color = palette.accent)
+                val inner = Path().apply {
+                    val r = diamond * 0.25f
+                    moveTo(cx, cy - r)
+                    lineTo(cx + r, cy)
+                    lineTo(cx, cy + r)
+                    lineTo(cx - r, cy)
+                    close()
+                }
+                drawPath(
+                    path = inner,
+                    color = if (checkpoints.glowing) {
+                        Color.White.copy(alpha = 0.32f)
+                    } else {
+                        palette.onAccent.copy(alpha = 0.20f)
+                    },
+                )
             } else {
                 drawPath(
                     path,
-                    color = palette.textSecondary,
+                    color = palette.textSecondary.copy(alpha = 0.86f),
                     style = Stroke(width = strokeW, join = StrokeJoin.Round),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun MilestoneFeedbackRow(
+    target: Int?,
+    counter: Int,
+    completedRounds: Int,
+    checkpoints: RoundCheckpoints,
+    pulse: Animatable<Float, androidx.compose.animation.core.AnimationVector1D>,
+) {
+    val palette = TesbihTheme.palette
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(26.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        if (completedRounds > 0) {
+            val showBugunYuz = target == TesbihRoundModel.IMAME_POSITION &&
+                checkpoints.milestone100 &&
+                counter <= 0
+            Row(
+                modifier = Modifier.padding(horizontal = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.Center,
+            ) {
+                if (target == TesbihRoundModel.IMAME_POSITION) {
+                    // Subtle glowing dot reflecting completed 100 rounds.
+                    Canvas(
+                        modifier = Modifier
+                            .size(9.dp)
+                            .graphicsLayer {
+                                val p = pulse.value
+                                scaleX = 1f + 0.55f * p
+                                scaleY = 1f + 0.55f * p
+                            },
+                    ) {
+                        val center = Offset(size.width / 2f, size.height / 2f)
+                        val radius = size.minDimension / 2f
+                        drawCircle(
+                            brush = Brush.radialGradient(
+                                0.00f to palette.accent.copy(alpha = 0.55f),
+                                0.50f to palette.accent.copy(alpha = 0.24f),
+                                1.00f to Color.Transparent,
+                                center = center,
+                                radius = radius,
+                            ),
+                            radius = radius,
+                            center = center,
+                        )
+                        drawCircle(
+                            color = palette.accent,
+                            radius = radius * 0.42f,
+                            center = center,
+                        )
+                    }
+                    Spacer(Modifier.width(6.dp))
+                }
+                Text(
+                    text = if (showBugunYuz) "BUGÜN YÜZ" else "${completedRounds}. tur",
+                    style = TextStyle(
+                        fontSize = if (showBugunYuz) 15.sp else 16.sp,
+                        lineHeight = 22.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = palette.accent,
+                        fontFeatureSettings = "tnum",
+                        textAlign = TextAlign.Center,
+                        letterSpacing = if (showBugunYuz) 0.6.sp else 0.sp,
+                    ),
+                    maxLines = 1,
                 )
             }
         }

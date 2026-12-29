@@ -19,8 +19,10 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.PointMode
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipPath
@@ -41,11 +43,15 @@ import com.lyldz.tesbik.ui.theme.wearProfileFor
 import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.exp
+import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.sin
 
-/** Bead diameter as a fraction of the full screen width (~24% => 6-7 beads visible). */
-const val BEAD_DIAMETER_SCREEN_FRACTION = 0.24f
+/** Bead diameter as a fraction of the full screen width (large, substantial beads). */
+const val BEAD_DIAMETER_SCREEN_FRACTION = 0.28f
+
+/** Height-based cap keeping ~6 full beads plus clipped edge beads visible. */
+const val BEAD_HEIGHT_SCREEN_FRACTION = 0.118f
 
 /** Exposed silk-thread gap between the upper and lower bead groups, in bead diameters. */
 const val BEAD_OPEN_GAP_RATIO = TesbihPhysicsEngine.GAP_TO_DIAMETER_RATIO
@@ -58,16 +64,23 @@ const val BEAD_STEP_TRAVEL_RATIO = 1f + BEAD_OPEN_GAP_RATIO
 
 private const val MAX_FRAME_DT_SEC = TesbihPhysicsEngine.MAX_DT_SEC
 private const val DRAG_EPSILON = 0.001f
+private const val GAP_CENTER_FRACTION = 0.47f
 
 /** Shock-wave recoil decay per slot away from the impact point. */
 private const val RECOIL_DECAY_PER_SLOT = 0.55f
 
-/** Small real seating gap between the two beads that share a durak collar, in bead diameters. */
-private const val DURAK_SEATING_GAP_RATIO = 0.08f
+/** Extra clearance beyond touching bead surfaces around a divider disk (bead diameters). */
+private const val DIVIDER_SEAT_EXTRA_RATIO = 0.40f
 
-/** Sculpted durak collar proportions, in bead diameters. */
-private const val DURAK_RX_RATIO = 0.38f
-private const val DURAK_RY_RATIO = 0.125f
+/** Extra clearance on each side of the elongated imame (bead diameters). */
+private const val IMAME_SEAT_EXTRA_RATIO = 0.40f
+
+/** Imame height in bead diameters. */
+private const val IMAME_HEIGHT_RATIO = 1.72f
+
+/** Sculpted horizontal divider disk proportions, in bead diameters. */
+private const val DIVIDER_RX_RATIO = 0.52f
+private const val DIVIDER_RY_RATIO = 0.16f
 
 /** Stage-change crossfade only; there is no per-count continuous animation. */
 private const val WEAR_TRANSITION_MS = 200
@@ -80,14 +93,84 @@ private data class StrandBead(
     val x: Float,
     val y: Float,
     val seed: Int,
+    val kind: StrandItemKind = StrandItemKind.BEAD,
 )
+
+private enum class StrandItemKind { BEAD, IMAME }
 
 private data class MovingProbe(
     val number: Int,
     val direction: Int,
     val progress: Float,
-    val hasDurakAfter: Boolean,
 )
+
+/**
+ * Cached backdrop resources built once per size/palette change (no per-frame
+ * allocations): warm focal spotlight, side/vertical vignettes and lightweight
+ * deterministic film grain points.
+ */
+private class StrandBackdrop(
+    val spotlightBrush: Brush,
+    val sideVignetteBrush: Brush,
+    val verticalVignetteBrush: Brush,
+    val grainPoints: List<Offset>,
+    val grainColor: Color,
+    val grainStrokeWidth: Float,
+)
+
+private fun buildStrandBackdrop(
+    w: Float,
+    h: Float,
+    d: Float,
+    palette: TesbihPalette,
+): StrandBackdrop {
+    val spotCenter = Offset(w * 0.5f, h * GAP_CENTER_FRACTION)
+    val spotRadius = max(h * 0.58f, w * 1.1f)
+    val warmLight = lerp(palette.beadLight, Color(0xFFFFB86B), 0.50f)
+    val warmAccent = lerp(palette.accent, Color(0xFFFFC978), 0.45f)
+    val spotlight = Brush.radialGradient(
+        0.00f to warmLight.copy(alpha = 0.21f),
+        0.24f to warmAccent.copy(alpha = 0.095f),
+        0.54f to palette.threadBase.copy(alpha = 0.028f),
+        1.00f to Color.Transparent,
+        center = spotCenter,
+        radius = spotRadius,
+    )
+    val sideVignette = Brush.horizontalGradient(
+        0.00f to Color.Black.copy(alpha = 0.28f),
+        0.16f to Color.Black.copy(alpha = 0.09f),
+        0.48f to Color.Transparent,
+        0.84f to Color.Black.copy(alpha = 0.09f),
+        1.00f to Color.Black.copy(alpha = 0.28f),
+        startX = 0f,
+        endX = w,
+    )
+    val verticalVignette = Brush.verticalGradient(
+        0.00f to Color.Black.copy(alpha = 0.62f),
+        0.09f to Color.Black.copy(alpha = 0.30f),
+        0.22f to Color.Transparent,
+        0.78f to Color.Transparent,
+        0.91f to Color.Black.copy(alpha = 0.34f),
+        1.00f to Color.Black.copy(alpha = 0.66f),
+        startY = 0f,
+        endY = h,
+    )
+    val grainCount = 150
+    val grainPoints = ArrayList<Offset>(grainCount)
+    for (i in 0 until grainCount) {
+        val gx = hash01(i, 101) * w
+        val gy = hash01(i, 211) * h
+        grainPoints.add(Offset(gx, gy))
+    }
+    return StrandBackdrop(
+        spotlightBrush = spotlight,
+        sideVignetteBrush = sideVignette,
+        verticalVignetteBrush = verticalVignette,
+        grainPoints = grainPoints,
+        grainColor = Color(0xFFFFF4E0).copy(alpha = 0.032f),
+        grainStrokeWidth = max(1.1f, d * 0.006f),
+    )
+}
 
 private enum class WearLayer { STAIN, PEEL, FLAKE, CRACK, SCRATCH, CHIP }
 
@@ -253,8 +336,10 @@ fun TesbihBeadCanvas(
     Spacer(
         modifier = modifier.drawWithCache {
             val w = size.width
-            val d = min(beadDiameterPx, w * 0.62f).coerceAtLeast(8f)
+            val h = size.height
+            val d = min(min(beadDiameterPx, w * 0.82f), h * 0.16f).coerceAtLeast(8f)
             val r = d * 0.5f
+            val backdrop = buildStrandBackdrop(w = w, h = h, d = d, palette = palette)
             val materialOrdinal = palette.material.ordinal
             val styleKey = wearStyleKey(r, materialOrdinal, wearProfile.motif.ordinal)
             val style = wearRenderCache.getStyle(styleKey) ?: buildWearStyle(r, wearProfile).also {
@@ -295,6 +380,7 @@ fun TesbihBeadCanvas(
                     requestedDiameterPx = beadDiameterPx,
                     wearFrame = wearFrame,
                     wearRenderCache = wearRenderCache,
+                    backdrop = backdrop,
                 )
             }
         }
@@ -633,14 +719,19 @@ private fun DrawScope.drawBeadWithWear(
     beadId: Int,
     frame: WearFrame,
     renderCache: WearRenderCache,
+    depthShade: Float = 0f,
 ) {
+    val shade = depthShade.coerceIn(0f, 1f)
+    val illumination = (1.10f - 0.45f * shade).coerceIn(0.80f, 1.10f)
     if (!frame.active) {
-        drawBeadBody(cx, cy, r, palette, beadId, 1f)
+        drawBeadBody(cx, cy, r, palette, beadId, 1f, illumination)
+        drawDepthShade(cx, cy, r, shade)
         return
     }
     val profile = frame.profile
     if (profile == null) {
-        drawBeadBody(cx, cy, r, palette, beadId, 1f)
+        drawBeadBody(cx, cy, r, palette, beadId, 1f, illumination)
+        drawDepthShade(cx, cy, r, shade)
         return
     }
     val durability = BeadWearModel.beadDurability(frame.seed, beadId)
@@ -662,7 +753,7 @@ private fun DrawScope.drawBeadWithWear(
     }
     val glossFactor = (1f - profile.dullness * displayEffective * 0.95f)
         .coerceIn(0.05f, 1f)
-    drawBeadBody(cx, cy, r, palette, beadId, glossFactor)
+    drawBeadBody(cx, cy, r, palette, beadId, glossFactor, illumination)
 
     if (frame.previousStage > 0 && changingStage && frame.crossfade < 1f) {
         drawBeadWear(
@@ -692,6 +783,16 @@ private fun DrawScope.drawBeadWithWear(
             renderCache = renderCache,
         )
     }
+    drawDepthShade(cx, cy, r, shade)
+}
+
+private fun DrawScope.drawDepthShade(cx: Float, cy: Float, r: Float, shade: Float) {
+    if (shade <= 0.004f) return
+    drawCircle(
+        color = Color.Black.copy(alpha = shade.coerceIn(0f, 1f)),
+        radius = r,
+        center = Offset(cx, cy),
+    )
 }
 
 private fun DrawScope.drawStrand(
@@ -701,17 +802,17 @@ private fun DrawScope.drawStrand(
     requestedDiameterPx: Float,
     wearFrame: WearFrame,
     wearRenderCache: WearRenderCache,
+    backdrop: StrandBackdrop,
 ) {
     val w = size.width
     val h = size.height
     if (w <= 1f || h <= 1f) return
 
-    val d = min(requestedDiameterPx, w * 0.62f).coerceAtLeast(8f)
+    val d = min(min(requestedDiameterPx, w * 0.82f), h * 0.16f).coerceAtLeast(8f)
     val r = d * 0.5f
     val openGap = d * BEAD_OPEN_GAP_RATIO
-    val seatingGap = d * DURAK_SEATING_GAP_RATIO
     val cx = w * 0.5f
-    val gapCenterY = h * 0.47f
+    val gapCenterY = h * GAP_CENTER_FRACTION
     val gapTop = gapCenterY - openGap * 0.5f
     val gapBottom = gapCenterY + openGap * 0.5f
 
@@ -719,6 +820,17 @@ private fun DrawScope.drawStrand(
     val lowerRecoilPx = snapshot.lowerRecoilDp.dp.toPx()
     val target = snapshot.target?.takeIf { it > 0 }
     val counter = snapshot.counter.coerceAtLeast(0)
+
+    val dividerSeatExtraPx = d * DIVIDER_SEAT_EXTRA_RATIO
+    val imameSeatExtraPx = d * IMAME_SEAT_EXTRA_RATIO
+    fun hasDividerAfter(number: Int): Boolean = engine.shouldShowDividerAfter(number)
+
+    // Extra clearance threaded between a bead/imame and its neighbour.
+    fun seamExtraAfter(number: Int): Float = when {
+        target == 100 && (number == 99 || number == 100) -> imameSeatExtraPx
+        hasDividerAfter(number) -> dividerSeatExtraPx
+        else -> 0f
+    }
 
     // ---- bead numbering along the strand ---------------------------------
     // Upper slot 0 (nearest the gap) is the next bead to be counted; lower
@@ -736,9 +848,9 @@ private fun DrawScope.drawStrand(
         counter - index
     }
 
-    // +4 spare slots keep both columns full while recoil / queued flights shift the strand.
-    val upperCount = (((gapTop + r) / d).toInt() + 4).coerceIn(3, 24)
-    val lowerCount = (((h - gapBottom + r) / d).toInt() + 4).coerceIn(3, 24)
+    // +5 spare slots keep both columns full while recoil / gap extras / queued flights shift the strand.
+    val upperCount = (((gapTop + r) / d).toInt() + 5).coerceIn(4, 28)
+    val lowerCount = (((h - gapBottom + r) / d).toInt() + 5).coerceIn(4, 28)
 
     fun findUpperSlot(number: Int): Int? {
         for (i in 0 until upperCount) {
@@ -763,7 +875,7 @@ private fun DrawScope.drawStrand(
     val dragDir = if (dragSigned > 0f) 1 else if (dragSigned < 0f) -1 else 0
 
     // Bead number of the bead currently steered by the finger (mirrors the
-    // engine's own numbering so hiding / durak / landing stay in sync).
+    // engine's own numbering so hiding / divider / landing stay in sync).
     val dragNumber: Int = if (dragDir == 0) {
         0
     } else if (dragDir > 0) {
@@ -786,7 +898,7 @@ private fun DrawScope.drawStrand(
     val dragAmount = if (showDragBead) abs(dragSigned).coerceIn(0f, 1f) else 0f
 
     // Every bead that is currently moving either from the engine or the finger.
-    // Used to ramp durak seating gaps smoothly while a bead leaves or lands.
+    // Used to ramp divider / imame seating gaps smoothly while a bead leaves or lands.
     val probes = ArrayList<MovingProbe>(snapshot.inFlightBeads.size + 1)
     for (b in snapshot.inFlightBeads) {
         probes.add(
@@ -794,7 +906,6 @@ private fun DrawScope.drawStrand(
                 number = b.beadNumber,
                 direction = b.direction,
                 progress = b.progress.coerceIn(0f, 1f),
-                hasDurakAfter = b.hasDurakAfter,
             ),
         )
     }
@@ -804,7 +915,6 @@ private fun DrawScope.drawStrand(
                 number = dragNumber,
                 direction = dragDir,
                 progress = dragAmount,
-                hasDurakAfter = dragNumber > 0 && engine.shouldShowDurakAfter(dragNumber),
             ),
         )
     }
@@ -828,40 +938,45 @@ private fun DrawScope.drawStrand(
     }
 
     // ---- slot geometry ------------------------------------------------------
-    // Base beads are spaced exactly one diameter apart. A durak collar seats
-    // its two neighbours 0.08 D apart; that extra gap travels with the seam
-    // (ramping down as a bead leaves and in as one lands) so nothing pops.
+    // Base beads are spaced exactly one diameter apart. Divider disks and the
+    // elongated imame open extra seams that travel with the seam (ramping down
+    // as a bead leaves and in as one lands) so nothing pops.
     val upperSlotY = FloatArray(upperCount)
-    val upperDurak = BooleanArray(upperCount)
     val lowerSlotY = FloatArray(lowerCount)
-    val lowerDurak = BooleanArray(lowerCount)
 
-    val incomingUpperDurak = nextLanding(-1)?.takeIf { it.hasDurakAfter }?.progress ?: 0f
-    var upperExtra = seatingGap * incomingUpperDurak.coerceIn(0f, 1f)
+    val incomingUpper = nextLanding(-1)
+    var upperExtra = if (incomingUpper != null) {
+        seamExtraAfter(incomingUpper.number) * incomingUpper.progress.coerceIn(0f, 1f)
+    } else {
+        0f
+    }
     for (i in 0 until upperCount) {
         val number = upperNumber(i)
-        val hasDurak = number > 0 && engine.shouldShowDurakAfter(number)
-        upperDurak[i] = hasDurak
         upperSlotY[i] = gapTop - r - i * d - upperExtra
-        if (hasDurak) {
+        val seam = seamExtraAfter(number)
+        if (seam > 0f) {
             val leave = leavingProgress(number, upperNumber(i + 1), 1)
-            upperExtra += seatingGap * (1f - leave)
+            upperExtra += seam * (1f - leave)
         }
     }
 
     var lowerExtra = 0f
     val lowerSlot0Number = lowerNumber(0)
     val incomingDown = nextLanding(1)
-    if (lowerSlot0Number > 0 && engine.shouldShowDurakAfter(lowerSlot0Number) && incomingDown != null) {
-        lowerExtra += seatingGap * incomingDown.progress.coerceIn(0f, 1f)
+    if (incomingDown != null) {
+        val seam0 = seamExtraAfter(lowerSlot0Number)
+        if (seam0 > 0f) {
+            lowerExtra += seam0 * incomingDown.progress.coerceIn(0f, 1f)
+        }
     }
     for (j in 0 until lowerCount) {
         val number = lowerNumber(j)
-        val hasDurak = number > 0 && engine.shouldShowDurakAfter(number)
-        lowerDurak[j] = hasDurak
-        if (j > 0 && hasDurak) {
-            val leave = leavingProgress(lowerNumber(j - 1), number, -1)
-            lowerExtra += seatingGap * (1f - leave)
+        if (j > 0) {
+            val seam = seamExtraAfter(number)
+            if (seam > 0f) {
+                val leave = leavingProgress(lowerNumber(j - 1), number, -1)
+                lowerExtra += seam * (1f - leave)
+            }
         }
         lowerSlotY[j] = gapBottom + r + j * d + lowerExtra
     }
@@ -874,7 +989,7 @@ private fun DrawScope.drawStrand(
         totalShift += b.direction * b.progress.coerceIn(0f, 1f) * d
     }
     if (showDragBead) totalShift += dragSigned * d
-    totalShift = totalShift.coerceIn(-4f * d, 4f * d)
+    totalShift = totalShift.coerceIn(-5f * d, 5f * d)
 
     val hiddenUpper = HashSet<Int>()
     val hiddenLower = HashSet<Int>()
@@ -885,32 +1000,39 @@ private fun DrawScope.drawStrand(
         if (dragDir > 0) hiddenUpper.add(dragNumber) else hiddenLower.add(dragNumber)
     }
 
-    // ---- collect stationary beads and their durak collars -------------------
-    val beads = ArrayList<StrandBead>(upperCount + lowerCount + 4)
-    val ringPositions = ArrayList<Offset>(6)
+    // ---- collect stationary items and their divider seams -------------------
+    val items = ArrayList<StrandBead>(upperCount + lowerCount + 4)
+    val dividerPositions = ArrayList<Offset>(6)
+    val cullMargin = d * 1.18f
 
     for (i in 0 until upperCount) {
         val number = upperNumber(i)
         if (hiddenUpper.contains(number)) continue
         val slotRecoilPx = upperRecoilPx * exp(-RECOIL_DECAY_PER_SLOT * i)
         val y = upperSlotY[i] + totalShift + slotRecoilPx
-        if (y + r * 1.6f < 0f || y - r * 1.6f > h) continue
-        beads.add(StrandBead(cx, y, number))
-        if (upperDurak[i]) ringPositions.add(Offset(cx, y - r - seatingGap * 0.5f))
+        if (y + cullMargin < 0f || y - cullMargin > h) continue
+        val kind = if (engine.isImameBead(number)) StrandItemKind.IMAME else StrandItemKind.BEAD
+        items.add(StrandBead(cx, y, number, kind))
+        if (hasDividerAfter(number)) {
+            dividerPositions.add(Offset(cx, y - r - seamExtraAfter(number) * 0.5f))
+        }
     }
     for (j in 0 until lowerCount) {
         val number = lowerNumber(j)
         if (hiddenLower.contains(number)) continue
         val slotRecoilPx = lowerRecoilPx * exp(-RECOIL_DECAY_PER_SLOT * j)
         val y = lowerSlotY[j] + totalShift + slotRecoilPx
-        if (y + r * 1.6f < 0f || y - r * 1.6f > h) continue
-        beads.add(StrandBead(cx, y, number))
-        if (lowerDurak[j]) ringPositions.add(Offset(cx, y - r - seatingGap * 0.5f))
+        if (y + cullMargin < 0f || y - cullMargin > h) continue
+        val kind = if (engine.isImameBead(number)) StrandItemKind.IMAME else StrandItemKind.BEAD
+        items.add(StrandBead(cx, y, number, kind))
+        if (hasDividerAfter(number)) {
+            dividerPositions.add(Offset(cx, y - r - seamExtraAfter(number) * 0.5f))
+        }
     }
 
-    // ---- collect moving beads (engine in-flight + finger-held bead) ---------
-    val movingBeads = ArrayList<StrandBead>(snapshot.inFlightBeads.size + 1)
-    val movingRings = ArrayList<Offset>(3)
+    // ---- collect moving items (engine in-flight + finger-held bead) ---------
+    val movingItems = ArrayList<StrandBead>(snapshot.inFlightBeads.size + 1)
+    val movingDividers = ArrayList<Offset>(3)
 
     for (b in snapshot.inFlightBeads) {
         val v = b.progress.coerceIn(0f, 1f)
@@ -922,8 +1044,11 @@ private fun DrawScope.drawStrand(
             if (slot != null) lowerSlotY[slot] else gapBottom + r
         }
         val y = baseY + totalShift + b.direction * v * openGap
-        movingBeads.add(StrandBead(cx, y, b.beadNumber))
-        if (b.hasDurakAfter) movingRings.add(Offset(cx, y - r - seatingGap * 0.5f))
+        val kind = if (engine.isImameBead(b.beadNumber)) StrandItemKind.IMAME else StrandItemKind.BEAD
+        movingItems.add(StrandBead(cx, y, b.beadNumber, kind))
+        if (hasDividerAfter(b.beadNumber)) {
+            movingDividers.add(Offset(cx, y - r - seamExtraAfter(b.beadNumber) * 0.5f))
+        }
     }
     if (showDragBead) {
         val baseY = if (dragDir > 0) {
@@ -934,29 +1059,35 @@ private fun DrawScope.drawStrand(
             if (slot != null) lowerSlotY[slot] else gapBottom + r
         }
         val y = baseY + totalShift + dragSigned * openGap
-        val hasDurak = dragNumber > 0 && engine.shouldShowDurakAfter(dragNumber)
-        movingBeads.add(StrandBead(cx, y, dragNumber))
-        if (hasDurak) movingRings.add(Offset(cx, y - r - seatingGap * 0.5f))
+        val kind = if (engine.isImameBead(dragNumber)) StrandItemKind.IMAME else StrandItemKind.BEAD
+        movingItems.add(StrandBead(cx, y, dragNumber, kind))
+        if (hasDividerAfter(dragNumber)) {
+            movingDividers.add(Offset(cx, y - r - seamExtraAfter(dragNumber) * 0.5f))
+        }
     }
 
     // ---- thread-hole poles exposed to the open gap --------------------------
-    // Only poles with no neighbouring bead sitting right against them are
-    // visible to the silk; those get a tiny recessed hole shadow so the thread
-    // reads as leaving one bead's centre bore and entering the next.
-    val allBeads = ArrayList<StrandBead>(beads.size + movingBeads.size)
-    allBeads.addAll(beads)
-    allBeads.addAll(movingBeads)
-    val openPoles = ArrayList<Pair<Offset, Boolean>>(6)
-    val neighbourDistance = d * 1.15f
-    for (idx in allBeads.indices) {
-        val b = allBeads[idx]
+    // Only bead poles with no neighbouring piece sitting right against them are
+    // visible to the cord; those get a tiny recessed hole shadow.
+    val allItems = ArrayList<StrandBead>(items.size + movingItems.size)
+    allItems.addAll(items)
+    allItems.addAll(movingItems)
+    val openPoles = ArrayList<Pair<Offset, Boolean>>(8)
+    for (idx in allItems.indices) {
+        val b = allItems[idx]
+        if (b.kind != StrandItemKind.BEAD) continue
         var topCovered = false
         var bottomCovered = false
-        for (otherIdx in allBeads.indices) {
+        for (otherIdx in allItems.indices) {
             if (otherIdx == idx) continue
-            val o = allBeads[otherIdx]
-            if (o.y < b.y && b.y - o.y < neighbourDistance) topCovered = true
-            if (o.y > b.y && o.y - b.y < neighbourDistance) bottomCovered = true
+            val o = allItems[otherIdx]
+            val otherHalf = if (o.kind == StrandItemKind.IMAME) {
+                d * IMAME_HEIGHT_RATIO * 0.5f
+            } else {
+                r
+            }
+            if (o.y < b.y && (b.y - r) - (o.y + otherHalf) < d * 0.16f) topCovered = true
+            if (o.y > b.y && (o.y - otherHalf) - (b.y + r) < d * 0.16f) bottomCovered = true
             if (topCovered && bottomCovered) break
         }
         if (!topCovered) openPoles.add(Offset(b.x, b.y - r) to false)
@@ -964,153 +1095,232 @@ private fun DrawScope.drawStrand(
     }
 
     // ---- paint -------------------------------------------------------------
-    // 0) soft ambient lift around the exposed silk gap
-    val glowRadius = r * 2.3f
+    // 0) cached warm focal spotlight, light grain and soft side vignette.
+    drawRect(brush = backdrop.spotlightBrush, topLeft = Offset.Zero, size = Size(w, h))
+    drawPoints(
+        points = backdrop.grainPoints,
+        pointMode = PointMode.Points,
+        color = backdrop.grainColor,
+        strokeWidth = backdrop.grainStrokeWidth,
+        cap = StrokeCap.Round,
+    )
+    drawRect(brush = backdrop.sideVignetteBrush, topLeft = Offset.Zero, size = Size(w, h))
+
+    // 0b) soft ambient lift around the exposed cord gap
+    val glowRadius = r * 2.1f
+    val glowCenter = Offset(cx, gapCenterY + r * 0.08f)
     drawCircle(
         brush = Brush.radialGradient(
-            0.0f to palette.beadLight.copy(alpha = 0.11f),
-            0.42f to palette.threadBase.copy(alpha = 0.05f),
+            0.0f to palette.beadLight.copy(alpha = 0.10f),
+            0.44f to palette.threadBase.copy(alpha = 0.045f),
             1.0f to Color.Transparent,
-            center = Offset(cx, gapCenterY + r * 0.1f),
+            center = glowCenter,
             radius = glowRadius,
         ),
         radius = glowRadius,
-        center = Offset(cx, gapCenterY + r * 0.1f),
+        center = glowCenter,
     )
 
-    // 1) taut braided silk thread dead centre, full height, behind the beads
-    drawSilkThread(cx, h, gapTop, gapBottom, d, palette)
+    // 1) twisted / braided cord dead centre, full height, behind the beads
+    drawTwistedCord(cx, h, gapTop, gapBottom, gapCenterY, d, palette, dragSigned)
 
     // 2) drop shadows first so no bead ever casts onto its neighbour
-    for (b in beads) drawBeadShadow(b.x, b.y, r)
-    for (b in movingBeads) drawBeadShadow(b.x, b.y, r)
+    for (item in items) drawItemShadow(item, d, r)
+    for (item in movingItems) drawItemShadow(item, d, r)
 
-    // 3) bead bodies + crossfaded wear overlay (only visible beads are drawn)
-    for (b in beads) {
-        drawBeadWithWear(b.x, b.y, r, palette, b.seed, wearFrame, wearRenderCache)
+    // 3) bead / imame bodies + crossfaded wear overlay + edge depth falloff
+    for (item in items) {
+        drawStrandItem(item, d, r, h, gapCenterY, palette, wearFrame, wearRenderCache)
     }
-    for (b in movingBeads) {
-        drawBeadWithWear(b.x, b.y, r, palette, b.seed, wearFrame, wearRenderCache)
+    for (item in movingItems) {
+        drawStrandItem(item, d, r, h, gapCenterY, palette, wearFrame, wearRenderCache)
     }
 
-    // 3b) thread-hole recess AO at the exposed poles
+    // 3b) thread-hole recess AO at the exposed bead poles
     for ((pole, gapBelow) in openPoles) {
         drawThreadHole(pole.x, pole.y, gapBelow, r, d, palette)
     }
 
-    // 4) sculpted fluted durak collars on top of the bead seams
-    for (p in ringPositions) drawDurakRing(p.x, p.y, d, palette)
-    for (p in movingRings) drawDurakRing(p.x, p.y, d, palette)
+    // 4) sculpted horizontal metallic divider disks on the 33/66 seams
+    val snapGlow = snapshot.dividerSnap.coerceIn(0f, 1f)
+    for (p in dividerPositions) drawDividerDisk(p.x, p.y, d, palette, snapGlow)
+    for (p in movingDividers) drawDividerDisk(p.x, p.y, d, palette, snapGlow)
 
-    // 5) soft vignette at the top and bottom edges only — the backdrop stays
-    //    one calm surface with no hard vertical seam between pane and strand
-    drawRect(
-        brush = Brush.verticalGradient(
-            0.00f to Color.Black.copy(alpha = 0.62f),
-            0.09f to Color.Black.copy(alpha = 0.30f),
-            0.22f to Color.Transparent,
-            0.78f to Color.Transparent,
-            0.91f to Color.Black.copy(alpha = 0.34f),
-            1.00f to Color.Black.copy(alpha = 0.66f),
-        ),
-        topLeft = Offset.Zero,
-        size = Size(w, h),
-    )
+    // 5) cached soft vignette at top and bottom edges
+    drawRect(brush = backdrop.verticalVignetteBrush, topLeft = Offset.Zero, size = Size(w, h))
+}
+
+private fun depthShadeFor(y: Float, height: Float, gapCenterY: Float): Float {
+    val half = height * 0.5f
+    if (half <= 1f) return 0f
+    val dist = abs(y - gapCenterY) / half
+    val t = ((dist - 0.36f) / 0.64f).coerceIn(0f, 1f)
+    val smooth = t * t * (3f - 2f * t)
+    return 0.58f * smooth
+}
+
+private fun DrawScope.drawItemShadow(item: StrandBead, d: Float, r: Float) {
+    if (item.kind == StrandItemKind.IMAME) {
+        drawImameShadow(item.x, item.y, d)
+    } else {
+        drawBeadShadow(item.x, item.y, r)
+    }
+}
+
+private fun DrawScope.drawStrandItem(
+    item: StrandBead,
+    d: Float,
+    r: Float,
+    height: Float,
+    gapCenterY: Float,
+    palette: TesbihPalette,
+    wearFrame: WearFrame,
+    wearRenderCache: WearRenderCache,
+) {
+    val depthShade = depthShadeFor(item.y, height, gapCenterY)
+    if (item.kind == StrandItemKind.IMAME) {
+        drawImame(item.x, item.y, d, palette, depthShade)
+    } else {
+        drawBeadWithWear(
+            cx = item.x,
+            cy = item.y,
+            r = r,
+            palette = palette,
+            beadId = item.seed,
+            frame = wearFrame,
+            renderCache = wearRenderCache,
+            depthShade = depthShade,
+        )
+    }
 }
 
 // ---------------------------------------------------------------------------
-// Silk thread
+// Twisted / braided silk cord (burgulu ip)
 // ---------------------------------------------------------------------------
 
-private fun DrawScope.drawSilkThread(
+private fun DrawScope.drawTwistedCord(
     cx: Float,
     height: Float,
     gapTop: Float,
     gapBottom: Float,
+    gapCenterY: Float,
     d: Float,
     palette: TesbihPalette,
+    dragSigned: Float,
 ) {
     val y0 = 0f
     val y1 = height
     val span = y1 - y0
-    val cordW = d * 0.080f
     if (span <= 1f) return
+    val cordW = d * 0.095f
 
-    // A taut, perfectly straight vertical cord at the strand's centre line.
+    // Subtle cord tension bow while dragging: zero at rest and at the edges,
+    // springs back smoothly with the engine's snap spring (no jitter).
+    val bow = dragSigned.coerceIn(-1f, 1f) * d * 0.045f
+    fun bowAt(y: Float): Float {
+        if (bow == 0f) return 0f
+        val t = ((y - gapCenterY) / (d * 1.65f)).coerceIn(-1f, 1f)
+        return bow * (1f - t * t) * (1f - t * t)
+    }
+
     val centerPath = Path().apply {
-        moveTo(cx, y0)
-        lineTo(cx, y1)
+        if (bow == 0f) {
+            moveTo(cx, y0)
+            lineTo(cx, y1)
+        } else {
+            moveTo(cx, y0)
+            cubicTo(
+                cx, gapTop - d * 0.6f,
+                cx + bow, gapCenterY - d * 0.7f,
+                cx + bow, gapCenterY,
+            )
+            cubicTo(
+                cx + bow, gapCenterY + d * 0.7f,
+                cx, gapBottom + d * 0.6f,
+                cx, y1,
+            )
+        }
     }
 
     // 1) soft cast shadow on the backdrop, shifted down-right
-    translate(left = cordW * 0.46f, top = cordW * 0.34f) {
+    translate(left = cordW * 0.48f, top = cordW * 0.36f) {
         drawPath(
             path = centerPath,
-            color = Color.Black.copy(alpha = 0.10f),
-            style = Stroke(width = cordW * 2.05f, cap = StrokeCap.Round, join = StrokeJoin.Round),
+            color = Color.Black.copy(alpha = 0.12f),
+            style = Stroke(width = cordW * 2.10f, cap = StrokeCap.Round, join = StrokeJoin.Round),
         )
         drawPath(
             path = centerPath,
-            color = Color.Black.copy(alpha = 0.17f),
-            style = Stroke(width = cordW * 1.45f, cap = StrokeCap.Round, join = StrokeJoin.Round),
+            color = Color.Black.copy(alpha = 0.20f),
+            style = Stroke(width = cordW * 1.48f, cap = StrokeCap.Round, join = StrokeJoin.Round),
         )
         drawPath(
             path = centerPath,
-            color = Color.Black.copy(alpha = 0.27f),
-            style = Stroke(width = cordW * 1.02f, cap = StrokeCap.Round, join = StrokeJoin.Round),
+            color = Color.Black.copy(alpha = 0.32f),
+            style = Stroke(width = cordW * 1.04f, cap = StrokeCap.Round, join = StrokeJoin.Round),
         )
     }
 
-    // 2) cylindrical cord body: dark base, mid tone, sheen towards the light
+    // 2) cylindrical cord body: deep base, material-harmonised mid tone, sheen
     drawPath(
         path = centerPath,
         color = palette.threadShadow,
         style = Stroke(width = cordW, cap = StrokeCap.Round, join = StrokeJoin.Round),
     )
-    translate(left = -cordW * 0.07f, top = 0f) {
+    translate(left = -cordW * 0.06f, top = 0f) {
         drawPath(
             path = centerPath,
             color = palette.threadBase,
-            style = Stroke(width = cordW * 0.80f, cap = StrokeCap.Round, join = StrokeJoin.Round),
+            style = Stroke(width = cordW * 0.78f, cap = StrokeCap.Round, join = StrokeJoin.Round),
         )
     }
-    translate(left = -cordW * 0.17f, top = 0f) {
+    translate(left = -cordW * 0.16f, top = 0f) {
         drawPath(
             path = centerPath,
-            color = palette.threadHighlight.copy(alpha = 0.30f),
+            color = palette.threadHighlight.copy(alpha = 0.34f),
             style = Stroke(width = cordW * 0.34f, cap = StrokeCap.Round, join = StrokeJoin.Round),
         )
     }
 
-    // 3) diagonal braid grooves + parallel silk highlights over the region that
-    //    can ever be exposed by the moving bead groups
-    val grooveStartY = (gapTop - d * 1.25f).coerceAtLeast(y0)
-    val grooveEndY = (gapBottom + d * 1.25f).coerceAtMost(y1)
-    val visibleLen = grooveEndY - grooveStartY
+    // 3) visible braided twist in (and just beyond) the active gap: crossing
+    //    diagonal strands with alternating groove/sheen read as a twisted cord.
+    val braidStartY = (gapTop - d * 2.4f).coerceAtLeast(y0)
+    val braidEndY = (gapBottom + d * 2.4f).coerceAtMost(y1)
+    val visibleLen = braidEndY - braidStartY
     if (visibleLen > 1f) {
-        val twistStep = cordW * 0.86f
-        val twistCount = (visibleLen / twistStep).toInt().coerceIn(4, 72)
-        val tilt = 0.62f
-        val halfLen = cordW * 0.40f
+        val twistStep = cordW * 0.82f
+        val twistCount = (visibleLen / twistStep).toInt().coerceIn(4, 90)
+        val tilt = 0.60f
+        val halfLen = cordW * 0.46f
         val dx = cos(tilt) * halfLen
         val dy = sin(tilt) * halfLen
-        val grooveW = d * 0.0125f
-        val sheenW = d * 0.010f
+        val grooveW = d * 0.014f
+        val sheenW = d * 0.011f
         for (i in 0..twistCount) {
-            val y = grooveStartY + visibleLen * (i / twistCount.toFloat())
+            val y = braidStartY + visibleLen * (i / twistCount.toFloat())
+            val ox = bowAt(y)
             drawLine(
-                color = palette.threadShadow.copy(alpha = 0.62f),
-                start = Offset(cx - dx, y - dy),
-                end = Offset(cx + dx, y + dy),
+                color = palette.threadShadow.copy(alpha = 0.72f),
+                start = Offset(cx + ox - dx, y - dy),
+                end = Offset(cx + ox + dx, y + dy),
                 strokeWidth = grooveW,
                 cap = StrokeCap.Round,
             )
             if (i < twistCount) {
-                val y2 = grooveStartY + visibleLen * ((i + 0.5f) / twistCount)
+                val y2 = braidStartY + visibleLen * ((i + 0.5f) / twistCount)
+                val ox2 = bowAt(y2)
+                // opposite diagonal crossing strand + light sheen
                 drawLine(
-                    color = palette.threadHighlight.copy(alpha = 0.52f),
-                    start = Offset(cx - dx * 0.9f, y2 - dy * 0.9f),
-                    end = Offset(cx + dx * 0.9f, y2 + dy * 0.9f),
+                    color = palette.threadShadow.copy(alpha = 0.42f),
+                    start = Offset(cx + ox2 + dx * 0.80f, y2 - dy * 0.80f),
+                    end = Offset(cx + ox2 - dx * 0.80f, y2 + dy * 0.80f),
+                    strokeWidth = grooveW * 0.85f,
+                    cap = StrokeCap.Round,
+                )
+                drawLine(
+                    color = palette.threadHighlight.copy(alpha = 0.56f),
+                    start = Offset(cx + ox2 - dx * 0.88f, y2 - dy * 0.88f),
+                    end = Offset(cx + ox2 + dx * 0.88f, y2 + dy * 0.88f),
                     strokeWidth = sheenW,
                     cap = StrokeCap.Round,
                 )
@@ -1118,18 +1328,32 @@ private fun DrawScope.drawSilkThread(
         }
     }
 
-    // 4) continuous soft sheen down the light side
+    // 4) continuous soft sheen down the lit side of the cord
     val sheenPath = Path().apply {
-        moveTo(cx - cordW * 0.20f, y0)
-        lineTo(cx - cordW * 0.20f, y1)
+        if (bow == 0f) {
+            moveTo(cx - cordW * 0.20f, y0)
+            lineTo(cx - cordW * 0.20f, y1)
+        } else {
+            moveTo(cx - cordW * 0.20f, y0)
+            cubicTo(
+                cx - cordW * 0.20f, gapTop - d * 0.6f,
+                cx + bow - cordW * 0.20f, gapCenterY - d * 0.7f,
+                cx + bow - cordW * 0.20f, gapCenterY,
+            )
+            cubicTo(
+                cx + bow - cordW * 0.20f, gapCenterY + d * 0.7f,
+                cx - cordW * 0.20f, gapBottom + d * 0.6f,
+                cx - cordW * 0.20f, y1,
+            )
+        }
     }
     drawPath(
         path = sheenPath,
         brush = Brush.verticalGradient(
             0.00f to Color.Transparent,
-            0.20f to palette.threadHighlight.copy(alpha = 0.66f),
-            0.52f to palette.threadHighlight.copy(alpha = 0.38f),
-            0.82f to palette.threadHighlight.copy(alpha = 0.56f),
+            0.20f to palette.threadHighlight.copy(alpha = 0.68f),
+            0.52f to palette.threadHighlight.copy(alpha = 0.40f),
+            0.82f to palette.threadHighlight.copy(alpha = 0.58f),
             1.00f to Color.Transparent,
             startY = y0,
             endY = y1,
@@ -1227,7 +1451,9 @@ private fun DrawScope.drawBeadBody(
     palette: TesbihPalette,
     seed: Int,
     glossFactor: Float = 1f,
+    illumination: Float = 1f,
 ) {
+    val spec = (palette.specularStrength * glossFactor * illumination).coerceIn(0f, 1f)
     val rTone = hash01(seed, 11)
     val rVeinA = hash01(seed, 23)
     val rVeinB = hash01(seed, 37)
@@ -1438,21 +1664,49 @@ private fun DrawScope.drawBeadBody(
             center = Offset(cx, cy),
         )
 
+        // 4b) crisp inner rim falloff: gives each bead a heavier, rounder
+        //     sphere read against the warm spotlight without changing wear.
+        val edgeRadius = r * (0.90f + 0.06f * illumination)
+        drawCircle(
+            brush = Brush.radialGradient(
+                0.00f to Color.Transparent,
+                0.68f to Color.Transparent,
+                0.86f to Color.Black.copy(alpha = 0.10f),
+                1.00f to Color.Black.copy(alpha = (0.34f - 0.10f * (illumination - 0.8f)).coerceIn(0.18f, 0.42f)),
+                center = Offset(cx, cy),
+                radius = edgeRadius,
+            ),
+            radius = r,
+            center = Offset(cx, cy),
+        )
+
         // 5) soft reflected rim light on the shadow side: a diffused gradient
         //    bloom hugging the lower-right edge instead of a hard drawn arc.
         val rimCenter = Offset(cx + r * 0.48f, cy + r * 0.50f)
         val rimRadius = r * 0.66f
         drawCircle(
             brush = Brush.radialGradient(
-                0.00f to palette.beadRim.copy(alpha = 0.32f * palette.specularStrength * glossFactor),
-                0.38f to palette.beadRim.copy(alpha = 0.17f * palette.specularStrength * glossFactor),
-                0.70f to palette.beadRim.copy(alpha = 0.055f * palette.specularStrength * glossFactor),
+                0.00f to palette.beadRim.copy(alpha = 0.34f * spec),
+                0.38f to palette.beadRim.copy(alpha = 0.18f * spec),
+                0.70f to palette.beadRim.copy(alpha = 0.058f * spec),
                 1.00f to Color.Transparent,
                 center = rimCenter,
                 radius = rimRadius,
             ),
             radius = rimRadius,
             center = rimCenter,
+        )
+        // tiny secondary bounce catch-light on the lower-right shoulder
+        drawCircle(
+            brush = Brush.radialGradient(
+                0.00f to palette.beadRim.copy(alpha = 0.20f * spec),
+                0.55f to palette.beadRim.copy(alpha = 0.06f * spec),
+                1.00f to Color.Transparent,
+                center = Offset(cx + r * 0.42f, cy + r * 0.48f),
+                radius = r * 0.28f,
+            ),
+            radius = r * 0.28f,
+            center = Offset(cx + r * 0.42f, cy + r * 0.48f),
         )
 
         // 6) upper-left key specular: broad soft crown + small bright glint
@@ -1461,9 +1715,9 @@ private fun DrawScope.drawBeadBody(
         val specR = r * 0.56f
         drawCircle(
             brush = Brush.radialGradient(
-                0.00f to palette.beadSpecular.copy(alpha = 0.64f * palette.specularStrength * glossFactor),
-                0.38f to palette.beadSpecular.copy(alpha = 0.28f * palette.specularStrength * glossFactor),
-                0.72f to palette.beadSpecular.copy(alpha = 0.07f * palette.specularStrength * glossFactor),
+                0.00f to palette.beadSpecular.copy(alpha = 0.68f * spec),
+                0.38f to palette.beadSpecular.copy(alpha = 0.31f * spec),
+                0.72f to palette.beadSpecular.copy(alpha = 0.08f * spec),
                 1.00f to Color.Transparent,
                 center = Offset(specX, specY),
                 radius = specR,
@@ -1476,8 +1730,8 @@ private fun DrawScope.drawBeadBody(
         val glintR = r * 0.22f
         drawCircle(
             brush = Brush.radialGradient(
-                0.00f to Color.White.copy(alpha = 0.86f * palette.specularStrength * glossFactor),
-                0.45f to palette.beadSpecular.copy(alpha = 0.38f * palette.specularStrength * glossFactor),
+                0.00f to Color.White.copy(alpha = 0.90f * spec),
+                0.45f to palette.beadSpecular.copy(alpha = 0.42f * spec),
                 1.00f to Color.Transparent,
                 center = Offset(glintX, glintY),
                 radius = glintR,
@@ -1489,115 +1743,153 @@ private fun DrawScope.drawBeadBody(
 }
 
 // ---------------------------------------------------------------------------
-// Sculpted fluted durak collar (sits on the thread at every 33rd bead)
+// Horizontal metallic divider disk (pul / nisane) after bead 33 and bead 66
 // ---------------------------------------------------------------------------
 
-private fun DrawScope.drawDurakRing(
+private fun DrawScope.drawDividerDisk(
     cx: Float,
     cy: Float,
     d: Float,
     palette: TesbihPalette,
+    snapGlow: Float = 0f,
 ) {
-    val rx = d * DURAK_RX_RATIO
-    val ry = d * DURAK_RY_RATIO
+    val rx = d * DIVIDER_RX_RATIO
+    val ry = d * DIVIDER_RY_RATIO
+    val glow = snapGlow.coerceIn(0f, 1f)
 
-    // 1) soft contact shadow underneath the collar
+    // 0) warm snap halo when a flick settles on the divider
+    if (glow > 0.01f) {
+        drawOval(
+            brush = Brush.radialGradient(
+                0.00f to palette.durakLight.copy(alpha = 0.46f * glow),
+                0.45f to palette.durakBase.copy(alpha = 0.20f * glow),
+                1.00f to Color.Transparent,
+                center = Offset(cx, cy),
+                radius = rx * 1.55f,
+            ),
+            topLeft = Offset(cx - rx * 1.75f, cy - ry * 3.0f),
+            size = Size(rx * 3.5f, ry * 6.0f),
+        )
+    }
+
+    // 1) soft contact shadow underneath the disk
     drawOval(
         brush = Brush.radialGradient(
-            0.00f to Color.Black.copy(alpha = 0.50f),
-            0.55f to Color.Black.copy(alpha = 0.22f),
+            0.00f to Color.Black.copy(alpha = 0.52f),
+            0.55f to Color.Black.copy(alpha = 0.24f),
             1.00f to Color.Transparent,
             center = Offset(cx, cy + ry * 0.85f),
             radius = rx * 1.18f,
         ),
-        topLeft = Offset(cx - rx * 1.24f, cy + ry * 0.85f - ry * 1.25f),
-        size = Size(rx * 2.48f, ry * 2.50f),
+        topLeft = Offset(cx - rx * 1.26f, cy + ry * 0.85f - ry * 1.28f),
+        size = Size(rx * 2.52f, ry * 2.56f),
     )
 
-    // 2) sculpted collar body: horizontal metal band + vertical form shading
+    // 2) outer coin rim: dark edge + metallic wrap
     val bodyTopLeft = Offset(cx - rx, cy - ry)
     val bodySize = Size(rx * 2f, ry * 2f)
     drawOval(
         brush = Brush.linearGradient(
-            0.00f to palette.durakDark,
-            0.12f to palette.durakBase,
-            0.34f to palette.durakLight,
-            0.54f to palette.durakBase,
-            0.78f to palette.durakDark,
-            0.92f to palette.durakBase,
-            1.00f to palette.durakDark,
+            0.00f to palette.durakGroove,
+            0.10f to palette.durakDark,
+            0.28f to palette.durakBase,
+            0.45f to palette.durakLight,
+            0.60f to palette.durakBase,
+            0.80f to palette.durakDark,
+            0.93f to palette.durakBase,
+            1.00f to palette.durakGroove,
             start = Offset(cx - rx, cy),
             end = Offset(cx + rx, cy),
         ),
         topLeft = bodyTopLeft,
         size = bodySize,
     )
+
+    // 3) beveled inner face (slightly raised, galleried pul)
+    val faceRx = rx * 0.85f
+    val faceRy = ry * 0.72f
+    val faceTopLeft = Offset(cx - faceRx, cy - faceRy)
+    val faceSize = Size(faceRx * 2f, faceRy * 2f)
+    drawOval(
+        brush = Brush.linearGradient(
+            0.00f to palette.durakDark,
+            0.16f to palette.durakBase,
+            0.36f to palette.durakLight,
+            0.55f to palette.durakBase,
+            0.78f to palette.durakDark,
+            0.92f to palette.durakBase,
+            1.00f to palette.durakDark,
+            start = Offset(cx - faceRx, cy),
+            end = Offset(cx + faceRx, cy),
+        ),
+        topLeft = faceTopLeft,
+        size = faceSize,
+    )
     // upper-third specular wash
     drawOval(
         brush = Brush.verticalGradient(
-            0.00f to palette.durakLight.copy(alpha = 0.56f),
-            0.34f to palette.durakLight.copy(alpha = 0.15f),
+            0.00f to palette.durakLight.copy(alpha = 0.58f),
+            0.34f to palette.durakLight.copy(alpha = 0.16f),
             0.56f to Color.Transparent,
             1.00f to Color.Transparent,
-            startY = cy - ry,
-            endY = cy + ry,
+            startY = cy - faceRy,
+            endY = cy + faceRy,
         ),
-        topLeft = bodyTopLeft,
-        size = bodySize,
+        topLeft = faceTopLeft,
+        size = faceSize,
     )
     // underside occlusion
     drawOval(
         brush = Brush.verticalGradient(
             0.00f to Color.Transparent,
-            0.48f to Color.Transparent,
-            0.78f to palette.durakGroove.copy(alpha = 0.42f),
-            1.00f to palette.durakGroove.copy(alpha = 0.72f),
-            startY = cy - ry,
-            endY = cy + ry,
+            0.46f to Color.Transparent,
+            0.78f to palette.durakGroove.copy(alpha = 0.44f),
+            1.00f to palette.durakGroove.copy(alpha = 0.76f),
+            startY = cy - faceRy,
+            endY = cy + faceRy,
         ),
-        topLeft = bodyTopLeft,
-        size = bodySize,
+        topLeft = faceTopLeft,
+        size = faceSize,
     )
 
-    // 3) fluted / beaded vertical ribs across the front face (12 ribs, 11 valleys)
-    val fluteCount = 12
+    // 4) reeded / ribbed metal face: grooves + lit ridges following the oval
+    val fluteCount = 14
     val halfSpan = (Math.PI.toFloat() * 0.5f) * 0.93f
     for (k in 0 until fluteCount - 1) {
         val t = ((k + 1f) / fluteCount) * 2f - 1f
         val theta = t * halfSpan
-        val x = cx + sin(theta) * rx * 0.93f
-        val extent = cos(theta) * ry * 0.86f
+        val x = cx + sin(theta) * faceRx * 0.93f
+        val extent = cos(theta) * faceRy * 0.86f
         drawLine(
-            color = palette.durakGroove.copy(alpha = 0.50f),
+            color = palette.durakGroove.copy(alpha = 0.52f),
             start = Offset(x, cy - extent),
             end = Offset(x, cy + extent),
-            strokeWidth = d * 0.011f,
+            strokeWidth = d * 0.010f,
             cap = StrokeCap.Round,
         )
     }
     for (k in 0 until fluteCount) {
         val t = ((k + 0.5f) / fluteCount) * 2f - 1f
         val theta = t * halfSpan
-        val x = cx + sin(theta) * rx * 0.93f
-        val extent = cos(theta) * ry * 0.88f
+        val x = cx + sin(theta) * faceRx * 0.93f
+        val extent = cos(theta) * faceRy * 0.88f
         // key light from the upper-left, fading towards the right shoulder
         val lit = 0.38f + 0.62f * ((1f - t) * 0.5f)
         drawLine(
             brush = Brush.verticalGradient(
-                0.00f to palette.durakLight.copy(alpha = (0.86f * lit).coerceIn(0f, 1f)),
-                0.30f to palette.durakLight.copy(alpha = (0.40f * lit).coerceIn(0f, 1f)),
+                0.00f to palette.durakLight.copy(alpha = (0.88f * lit).coerceIn(0f, 1f)),
+                0.30f to palette.durakLight.copy(alpha = (0.42f * lit).coerceIn(0f, 1f)),
                 0.58f to palette.durakBase.copy(alpha = 0.55f),
                 0.84f to palette.durakDark.copy(alpha = 0.70f),
-                1.00f to palette.durakGroove.copy(alpha = 0.48f),
+                1.00f to palette.durakGroove.copy(alpha = 0.50f),
                 startY = cy - extent,
                 endY = cy + extent,
             ),
             start = Offset(x, cy - extent),
             end = Offset(x, cy + extent),
-            strokeWidth = d * 0.018f,
+            strokeWidth = d * 0.016f,
             cap = StrokeCap.Round,
         )
-        // tiny bead glint on the ridge shoulder
         drawCircle(
             color = palette.durakLight.copy(alpha = 0.58f * lit),
             radius = d * 0.0065f,
@@ -1605,31 +1897,390 @@ private fun DrawScope.drawDurakRing(
         )
     }
 
-    // 4) top rim highlight + bottom reflected shadow
+    // 5) outer bevel rings: crisp top-left highlight + bottom-right shade
     drawArc(
-        color = palette.durakLight.copy(alpha = 0.82f),
-        startAngle = 204f,
-        sweepAngle = 132f,
+        color = palette.durakLight.copy(alpha = 0.86f),
+        startAngle = 200f,
+        sweepAngle = 140f,
         useCenter = false,
-        topLeft = Offset(cx - rx * 0.82f, cy - ry * 0.82f),
-        size = Size(rx * 1.64f, ry * 1.64f),
-        style = Stroke(width = d * 0.018f, cap = StrokeCap.Round),
+        topLeft = Offset(cx - rx * 0.88f, cy - ry * 0.88f),
+        size = Size(rx * 1.76f, ry * 1.76f),
+        style = Stroke(width = d * 0.017f, cap = StrokeCap.Round),
     )
     drawArc(
-        color = palette.durakDark.copy(alpha = 0.58f),
-        startAngle = 22f,
-        sweepAngle = 136f,
+        color = palette.durakDark.copy(alpha = 0.64f),
+        startAngle = 20f,
+        sweepAngle = 140f,
         useCenter = false,
-        topLeft = Offset(cx - rx * 0.78f, cy - ry * 0.76f),
-        size = Size(rx * 1.56f, ry * 1.52f),
-        style = Stroke(width = d * 0.018f, cap = StrokeCap.Round),
+        topLeft = Offset(cx - rx * 0.84f, cy - ry * 0.82f),
+        size = Size(rx * 1.68f, ry * 1.64f),
+        style = Stroke(width = d * 0.017f, cap = StrokeCap.Round),
     )
 
-    // 5) bright specular kiss on the upper-left shoulder
+    // 6) centered raised boss + cord bore threading the disk
+    val bossRx = rx * 0.26f
+    val bossRy = ry * 0.46f
     drawOval(
-        color = palette.durakLight.copy(alpha = 0.78f),
-        topLeft = Offset(cx - rx * 0.58f, cy - ry * 0.64f),
+        brush = Brush.linearGradient(
+            0.00f to palette.durakDark,
+            0.34f to palette.durakBase,
+            0.56f to palette.durakLight,
+            0.82f to palette.durakBase,
+            1.00f to palette.durakDark,
+            start = Offset(cx - bossRx, cy),
+            end = Offset(cx + bossRx, cy),
+        ),
+        topLeft = Offset(cx - bossRx, cy - bossRy),
+        size = Size(bossRx * 2f, bossRy * 2f),
+    )
+    val boreRx = rx * 0.085f
+    val boreRy = ry * 0.24f
+    drawOval(
+        color = palette.durakGroove.copy(alpha = 0.88f),
+        topLeft = Offset(cx - boreRx, cy - boreRy),
+        size = Size(boreRx * 2f, boreRy * 2f),
+    )
+    drawOval(
+        color = palette.durakLight.copy(alpha = 0.62f),
+        topLeft = Offset(cx - bossRx * 0.78f, cy - bossRy * 0.78f),
+        size = Size(bossRx * 1.56f, bossRy * 1.56f),
+        style = Stroke(width = d * 0.011f, cap = StrokeCap.Round),
+    )
+
+    // 7) bright specular kiss on the upper-left shoulder
+    drawOval(
+        color = palette.durakLight.copy(alpha = 0.82f),
+        topLeft = Offset(cx - rx * 0.62f, cy - ry * 0.66f),
         size = Size(rx * 0.34f, ry * 0.28f),
+    )
+}
+
+// ---------------------------------------------------------------------------
+// Elongated conical/ribbed imame at position 100 (99 beads + 1 imame = 100)
+// ---------------------------------------------------------------------------
+
+private fun buildImamePath(cx: Float, cy: Float, d: Float): Path {
+    val halfHeight = d * IMAME_HEIGHT_RATIO * 0.5f
+    val hw = d * 0.31f
+    val top = cy - halfHeight
+    return Path().apply {
+        moveTo(cx, top)
+        // right profile: finial tip -> turned neck -> ribbed cone -> collar -> base
+        cubicTo(cx + hw * 0.10f, top + d * 0.05f, cx + hw * 0.20f, top + d * 0.12f, cx + hw * 0.24f, top + d * 0.20f)
+        cubicTo(cx + hw * 0.36f, top + d * 0.25f, cx + hw * 0.36f, top + d * 0.32f, cx + hw * 0.26f, top + d * 0.38f)
+        cubicTo(cx + hw * 0.46f, top + d * 0.52f, cx + hw * 0.76f, top + d * 0.82f, cx + hw * 0.84f, top + d * 1.10f)
+        cubicTo(cx + hw * 0.98f, top + d * 1.20f, cx + hw * 0.98f, top + d * 1.32f, cx + hw * 0.78f, top + d * 1.40f)
+        cubicTo(cx + hw * 0.82f, top + d * 1.48f, cx + hw * 0.84f, top + d * 1.58f, cx + hw * 0.68f, top + d * 1.66f)
+        cubicTo(cx + hw * 0.38f, top + d * 1.74f, cx - hw * 0.38f, top + d * 1.74f, cx - hw * 0.68f, top + d * 1.66f)
+        cubicTo(cx - hw * 0.84f, top + d * 1.58f, cx - hw * 0.82f, top + d * 1.48f, cx - hw * 0.78f, top + d * 1.40f)
+        cubicTo(cx - hw * 0.98f, top + d * 1.32f, cx - hw * 0.98f, top + d * 1.20f, cx - hw * 0.84f, top + d * 1.10f)
+        cubicTo(cx - hw * 0.76f, top + d * 0.82f, cx - hw * 0.46f, top + d * 0.52f, cx - hw * 0.26f, top + d * 0.38f)
+        cubicTo(cx - hw * 0.36f, top + d * 0.32f, cx - hw * 0.36f, top + d * 0.25f, cx - hw * 0.24f, top + d * 0.20f)
+        cubicTo(cx - hw * 0.20f, top + d * 0.12f, cx - hw * 0.10f, top + d * 0.05f, cx, top)
+        close()
+    }
+}
+
+private fun DrawScope.drawImameShadow(cx: Float, cy: Float, d: Float) {
+    val rx = d * 0.40f
+    val ry = d * 0.98f
+    drawOval(
+        brush = Brush.radialGradient(
+            0.00f to Color.Black.copy(alpha = 0.50f),
+            0.52f to Color.Black.copy(alpha = 0.24f),
+            0.82f to Color.Black.copy(alpha = 0.08f),
+            1.00f to Color.Transparent,
+            center = Offset(cx + d * 0.06f, cy + d * 0.10f),
+            radius = ry * 1.12f,
+        ),
+        topLeft = Offset(cx - rx * 1.22f, cy - ry * 1.12f),
+        size = Size(rx * 2.44f, ry * 2.32f),
+    )
+}
+
+private fun DrawScope.drawImame(
+    cx: Float,
+    cy: Float,
+    d: Float,
+    palette: TesbihPalette,
+    depthShade: Float,
+) {
+    val halfHeight = d * IMAME_HEIGHT_RATIO * 0.5f
+    val hw = d * 0.31f
+    val top = cy - halfHeight
+    val totalHeight = d * 1.78f
+    val bodyPath = buildImamePath(cx, cy, d)
+    val clipLeft = cx - hw * 1.25f
+    val clipTop = top - d * 0.04f
+    val clipSize = Size(hw * 2.5f, totalHeight + d * 0.08f)
+
+    clipPath(bodyPath) {
+        // 1) Material body: horizontal material shading with key light upper-left.
+        drawRect(
+            brush = Brush.linearGradient(
+                0.00f to palette.beadHighlight,
+                0.14f to palette.beadLight,
+                0.40f to palette.beadMid,
+                0.70f to palette.beadCore,
+                0.90f to palette.beadDeep,
+                1.00f to palette.beadShadow,
+                start = Offset(cx - hw, cy),
+                end = Offset(cx + hw, cy),
+            ),
+            topLeft = Offset(clipLeft, clipTop),
+            size = clipSize,
+        )
+        // 2) Vertical form falloff: lit upper shoulder, weighted dark base.
+        drawRect(
+            brush = Brush.verticalGradient(
+                0.00f to palette.beadHighlight.copy(alpha = 0.30f),
+                0.28f to Color.Transparent,
+                0.70f to Color.Transparent,
+                1.00f to palette.beadShadow.copy(alpha = 0.50f),
+                startY = top,
+                endY = top + totalHeight,
+            ),
+            topLeft = Offset(clipLeft, clipTop),
+            size = clipSize,
+        )
+
+        // 3) Subtle material veins so the imame belongs to the same stone/wood.
+        if (palette.veinStrength > 0.01f) {
+            val vs = palette.veinStrength
+            val veinA = Path().apply {
+                moveTo(cx - hw * 0.55f, top + d * 0.44f)
+                cubicTo(
+                    cx - hw * 0.10f, top + d * 0.62f,
+                    cx + hw * 0.30f, top + d * 0.74f,
+                    cx + hw * 0.66f, top + d * 0.98f,
+                )
+            }
+            drawPath(
+                path = veinA,
+                color = palette.beadVein.copy(alpha = 0.22f * vs),
+                style = Stroke(width = d * 0.020f, cap = StrokeCap.Round),
+            )
+            val veinB = Path().apply {
+                moveTo(cx + hw * 0.42f, top + d * 0.50f)
+                cubicTo(
+                    cx + hw * 0.05f, top + d * 0.66f,
+                    cx - hw * 0.25f, top + d * 0.80f,
+                    cx - hw * 0.62f, top + d * 1.00f,
+                )
+            }
+            drawPath(
+                path = veinB,
+                color = palette.beadVeinLight.copy(alpha = 0.20f * vs),
+                style = Stroke(width = d * 0.014f, cap = StrokeCap.Round),
+            )
+        }
+
+        // 4) Turned ribs on the ribbed conical section.
+        val ribOffsets = floatArrayOf(0.46f, 0.60f, 0.74f, 0.88f)
+        for (rib in ribOffsets) {
+            val y = top + d * rib
+            val halfSpan = hw * (0.52f + rib * 0.36f).coerceAtMost(0.92f)
+            drawLine(
+                color = palette.beadDeep.copy(alpha = 0.46f),
+                start = Offset(cx - halfSpan, y),
+                end = Offset(cx + halfSpan, y),
+                strokeWidth = d * 0.017f,
+                cap = StrokeCap.Round,
+            )
+            drawLine(
+                color = palette.beadHighlight.copy(alpha = 0.32f),
+                start = Offset(cx - halfSpan * 0.94f, y + d * 0.016f),
+                end = Offset(cx + halfSpan * 0.94f, y + d * 0.016f),
+                strokeWidth = d * 0.010f,
+                cap = StrokeCap.Round,
+            )
+        }
+
+        // 5) Ornate metallic collar near the base: ribbed gold/metal ring.
+        val collarTop = top + d * 1.16f
+        val collarHeight = d * 0.26f
+        drawRect(
+            brush = Brush.linearGradient(
+                0.00f to palette.durakGroove,
+                0.10f to palette.durakDark,
+                0.28f to palette.durakBase,
+                0.42f to palette.durakLight,
+                0.58f to palette.durakBase,
+                0.80f to palette.durakDark,
+                0.93f to palette.durakBase,
+                1.00f to palette.durakGroove,
+                start = Offset(cx - hw, cy),
+                end = Offset(cx + hw, cy),
+            ),
+            topLeft = Offset(clipLeft, collarTop),
+            size = Size(hw * 2.5f, collarHeight),
+        )
+        drawRect(
+            brush = Brush.verticalGradient(
+                0.00f to palette.durakLight.copy(alpha = 0.66f),
+                0.32f to palette.durakLight.copy(alpha = 0.14f),
+                0.56f to Color.Transparent,
+                0.80f to palette.durakGroove.copy(alpha = 0.46f),
+                1.00f to palette.durakGroove.copy(alpha = 0.78f),
+                startY = collarTop,
+                endY = collarTop + collarHeight,
+            ),
+            topLeft = Offset(clipLeft, collarTop),
+            size = Size(hw * 2.5f, collarHeight),
+        )
+        // Reeded collar ribs
+        val collarRibs = 11
+        for (k in 0 until collarRibs) {
+            val t = (k + 0.5f) / collarRibs
+            val x = cx - hw * 0.78f + t * hw * 1.56f
+            val lit = 0.40f + 0.60f * (1f - t)
+            drawLine(
+                color = palette.durakGroove.copy(alpha = 0.55f),
+                start = Offset(x - d * 0.007f, collarTop + collarHeight * 0.12f),
+                end = Offset(x - d * 0.007f, collarTop + collarHeight * 0.88f),
+                strokeWidth = d * 0.009f,
+                cap = StrokeCap.Round,
+            )
+            drawLine(
+                color = palette.durakLight.copy(alpha = 0.78f * lit),
+                start = Offset(x + d * 0.006f, collarTop + collarHeight * 0.16f),
+                end = Offset(x + d * 0.006f, collarTop + collarHeight * 0.84f),
+                strokeWidth = d * 0.010f,
+                cap = StrokeCap.Round,
+            )
+        }
+        drawLine(
+            color = palette.durakLight.copy(alpha = 0.88f),
+            start = Offset(cx - hw * 0.84f, collarTop + d * 0.014f),
+            end = Offset(cx + hw * 0.84f, collarTop + d * 0.014f),
+            strokeWidth = d * 0.014f,
+            cap = StrokeCap.Round,
+        )
+        drawLine(
+            color = palette.durakDark.copy(alpha = 0.82f),
+            start = Offset(cx - hw * 0.84f, collarTop + collarHeight - d * 0.014f),
+            end = Offset(cx + hw * 0.84f, collarTop + collarHeight - d * 0.014f),
+            strokeWidth = d * 0.014f,
+            cap = StrokeCap.Round,
+        )
+
+        // 6) Slim metallic neck rings near the tip.
+        val neckTop = top + d * 0.24f
+        val neckHeight = d * 0.075f
+        drawRect(
+            brush = Brush.linearGradient(
+                0.00f to palette.durakDark,
+                0.32f to palette.durakLight,
+                0.62f to palette.durakBase,
+                1.00f to palette.durakGroove,
+                start = Offset(cx - hw * 0.6f, cy),
+                end = Offset(cx + hw * 0.6f, cy),
+            ),
+            topLeft = Offset(cx - hw * 0.7f, neckTop),
+            size = Size(hw * 1.4f, neckHeight),
+        )
+        // Small finial cap at the very tip.
+        drawOval(
+            brush = Brush.linearGradient(
+                0.00f to palette.durakLight,
+                0.45f to palette.durakBase,
+                1.00f to palette.durakGroove,
+                start = Offset(cx - hw * 0.3f, top),
+                end = Offset(cx + hw * 0.3f, top + d * 0.14f),
+            ),
+            topLeft = Offset(cx - hw * 0.22f, top + d * 0.03f),
+            size = Size(hw * 0.44f, d * 0.12f),
+        )
+
+        // 7) Base ring + dark cord bore at the bottom of the imame.
+        val baseRingTop = top + d * 1.53f
+        drawRect(
+            brush = Brush.linearGradient(
+                0.00f to palette.durakDark,
+                0.34f to palette.durakLight,
+                0.62f to palette.durakBase,
+                1.00f to palette.durakGroove,
+                start = Offset(cx - hw * 0.8f, cy),
+                end = Offset(cx + hw * 0.8f, cy),
+            ),
+            topLeft = Offset(cx - hw * 0.96f, baseRingTop),
+            size = Size(hw * 1.92f, d * 0.075f),
+        )
+        val boreTop = top + d * 1.67f
+        drawOval(
+            color = Color.Black.copy(alpha = 0.72f),
+            topLeft = Offset(cx - d * 0.075f, boreTop),
+            size = Size(d * 0.15f, d * 0.075f),
+        )
+        drawOval(
+            color = palette.beadHighlight.copy(alpha = 0.34f),
+            topLeft = Offset(cx - d * 0.11f, boreTop - d * 0.018f),
+            size = Size(d * 0.22f, d * 0.09f),
+            style = Stroke(width = d * 0.011f, cap = StrokeCap.Round),
+        )
+
+        // 8) Crisp vertical specular stripe down the lit side.
+        val stripe = Path().apply {
+            moveTo(cx - hw * 0.46f, top + d * 0.40f)
+            cubicTo(
+                cx - hw * 0.50f, top + d * 0.66f,
+                cx - hw * 0.62f, top + d * 0.92f,
+                cx - hw * 0.58f, top + d * 1.14f,
+            )
+        }
+        drawPath(
+            path = stripe,
+            brush = Brush.verticalGradient(
+                0.00f to palette.beadSpecular.copy(alpha = 0.10f),
+                0.24f to palette.beadSpecular.copy(alpha = 0.62f),
+                0.58f to palette.beadSpecular.copy(alpha = 0.38f),
+                0.86f to palette.beadSpecular.copy(alpha = 0.16f),
+                1.00f to Color.Transparent,
+                startY = top + d * 0.40f,
+                endY = top + d * 1.16f,
+            ),
+            style = Stroke(width = d * 0.050f, cap = StrokeCap.Round),
+        )
+        drawOval(
+            color = Color.White.copy(alpha = 0.66f * palette.specularStrength),
+            topLeft = Offset(cx - hw * 0.58f, top + d * 0.36f),
+            size = Size(d * 0.065f, d * 0.15f),
+        )
+        // Soft reflected rim on the shadow side
+        drawCircle(
+            brush = Brush.radialGradient(
+                0.00f to palette.beadRim.copy(alpha = 0.28f * palette.specularStrength),
+                0.55f to palette.beadRim.copy(alpha = 0.08f * palette.specularStrength),
+                1.00f to Color.Transparent,
+                center = Offset(cx + hw * 0.72f, cy + d * 0.18f),
+                radius = d * 0.42f,
+            ),
+            radius = d * 0.42f,
+            center = Offset(cx + hw * 0.72f, cy + d * 0.18f),
+        )
+
+        // 9) Depth darkening near the viewport edges.
+        val shade = depthShade.coerceIn(0f, 1f)
+        if (shade > 0.004f) {
+            drawRect(
+                color = Color.Black.copy(alpha = shade),
+                topLeft = Offset(clipLeft, clipTop),
+                size = clipSize,
+            )
+        }
+    }
+
+    // Thin warm outline to keep the silhouette crisp against the spotlight.
+    drawPath(
+        path = bodyPath,
+        brush = Brush.horizontalGradient(
+            0.00f to palette.beadHighlight.copy(alpha = 0.40f),
+            0.45f to palette.beadRim.copy(alpha = 0.10f),
+            1.00f to palette.beadShadow.copy(alpha = 0.30f),
+            startX = cx - hw,
+            endX = cx + hw,
+        ),
+        style = Stroke(width = d * 0.012f, join = StrokeJoin.Round),
     )
 }
 

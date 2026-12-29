@@ -1,5 +1,6 @@
 package com.lyldz.tesbik.physics
 
+import com.lyldz.tesbik.domain.TesbihRoundModel
 import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.max
@@ -24,7 +25,8 @@ data class InFlightBead(
     val velocity: Float, // gap/sn
     val beadNumber: Int, // gorsel damar/ton deterministik indeksi
     val hasDurakAfter: Boolean, // 33/66/99 durak halkasini bu tane tasir mi?
-    val startProgress: Float = 0f // tane ucusa basladigi ilerleme (0f..0.98f)
+    val startProgress: Float = 0f, // tane ucusa basladigi ilerleme (0f..0.98f)
+    val isGlide: Boolean = false // flick momentumu ile zincirlenen tane mi?
 )
 
 data class PhysicsSnapshot(
@@ -36,7 +38,9 @@ data class PhysicsSnapshot(
     val inFlightBeads: List<InFlightBead>,
     val upperRecoilDp: Float, // ust grup dikey sekme (dp, negatif yukari)
     val lowerRecoilDp: Float, // alt grup dikey sekme (dp, pozitif asagi)
-    val target: Int?
+    val target: Int?,
+    val momentum: Float = 0f, // kalan flick momentumu (gap/s, 0..MAX)
+    val dividerSnap: Float = 0f // 33/66/99/100 durak oturma geri yayini (0..1)
 )
 
 /**
@@ -50,18 +54,30 @@ data class PhysicsSnapshot(
  *    the sign of the movement. `velocity` is a positive speed in gap/second.
  *  - Flying beads accelerate along the gap instead of sliding at a constant
  *    speed, so the impact speed is the accelerated speed at collision time.
+ *  - Strong releases carry flick momentum into following beads: each
+ *    subsequent bead inherits a damped speed and decelerates in flight. The
+ *    chain stops with a damped weighted snap when it lands on a 33/66/99/100
+ *    divider stop.
  */
 class TesbihPhysicsEngine {
 
     companion object {
         const val SNAP_THRESHOLD = 0.35f
-        const val GAP_TO_DIAMETER_RATIO = 1.70f
+        const val GAP_TO_DIAMETER_RATIO = 1.40f
         const val MIN_FLING_VELOCITY = 2.2f
         const val MAX_DT_SEC = 0.032f
         const val DURAK_INTERVAL = 33
         const val MIN_RECOIL_DP = 1.8f
         const val MAX_RECOIL_DP = 5.5f
         const val ACCEL_GAP_PER_SEC2 = 16.5f
+
+        // Weighted flick momentum / heavy inertia tuning.
+        const val GLIDE_MIN_RELEASE_VELOCITY = 6.5f
+        const val GLIDE_CARRY_RATIO = 0.88f
+        const val GLIDE_DAMPING_PER_BEAD = 0.935f
+        const val GLIDE_MIN_SPEED = 2.0f
+        const val GLIDE_DECEL_GAP_PER_SEC2 = 3.5f
+        const val GLIDE_MIN_FLIGHT_SPEED = 1.6f
 
         private const val MAX_DRAG = 1f
         private const val ZERO_STATE_UPWARD_RESISTANCE = -0.18f
@@ -80,6 +96,8 @@ class TesbihPhysicsEngine {
         private const val SNAP_SPRING_C = 32f
         private const val RECOIL_SPRING_K = 1200f
         private const val RECOIL_SPRING_C = 42f
+        private const val DIVIDER_SNAP_SPRING_K = 160f
+        private const val DIVIDER_SNAP_SPRING_C = 28f
         private const val SETTLE_EPSILON = 0.0005f
     }
 
@@ -101,6 +119,10 @@ class TesbihPhysicsEngine {
     private var lowerRecoilDp: Float = 0f
     private var lowerRecoilVelocity: Float = 0f
 
+    // Weighted settle pulse after a 33/66/99/100 divider stop.
+    private var dividerSnap: Float = 0f
+    private var dividerSnapVelocity: Float = 0f
+
     private var nextBeadId: Long = 1L
     private val inFlight = ArrayList<FlyingBead>()
     private val pendingEvents = ArrayList<PhysicsEvent>()
@@ -112,7 +134,9 @@ class TesbihPhysicsEngine {
         var speed: Float,
         val beadNumber: Int,
         val hasDurakAfter: Boolean,
-        val startProgress: Float
+        val startProgress: Float,
+        val isGlide: Boolean,
+        val carryMomentum: Float // speed passed to the next bead of a flick chain
     )
 
     fun configure(counter: Int, completedRounds: Int, target: Int?) {
@@ -208,10 +232,18 @@ class TesbihPhysicsEngine {
                 BASE_SPAWN_VELOCITY
             }
             val startProgress = absProgress.coerceIn(0f, MAX_START_PROGRESS)
+            val flingInPullDirectionNow =
+                velocityDir == pullDir && abs(velocity) >= GLIDE_MIN_RELEASE_VELOCITY
+            val clampedSpeed = speed.coerceIn(MIN_SPAWN_VELOCITY, MAX_SPAWN_VELOCITY)
             spawnBead(
                 direction = pullDir,
-                speed = speed.coerceIn(MIN_SPAWN_VELOCITY, MAX_SPAWN_VELOCITY),
-                startProgress = startProgress
+                speed = clampedSpeed,
+                startProgress = startProgress,
+                carryMomentum = if (flingInPullDirectionNow) {
+                    clampedSpeed * GLIDE_CARRY_RATIO
+                } else {
+                    0f
+                }
             )
             dragProgress = 0f
         } else {
@@ -272,6 +304,24 @@ class TesbihPhysicsEngine {
         return target != null && beadNumber > 0 && beadNumber % DURAK_INTERVAL == 0
     }
 
+    /** Divider disks (pul / nisane) belong after bead 33 and bead 66 only. */
+    fun shouldShowDividerAfter(beadNumber: Int): Boolean =
+        TesbihRoundModel.shouldShowDividerAfter(target, beadNumber)
+
+    /** True for position 100 of the maximum 99+1 mode (the imame). */
+    fun isImameBead(beadNumber: Int): Boolean =
+        TesbihRoundModel.isImamePosition(target, beadNumber)
+
+    /** Current flick momentum magnitude carried by in-flight glide beads. */
+    val momentum: Float
+        get() {
+            var best = 0f
+            for (bead in inFlight) {
+                if (bead.carryMomentum > best) best = bead.carryMomentum
+            }
+            return best.coerceAtLeast(0f)
+        }
+
     val snapshot: PhysicsSnapshot
         get() = PhysicsSnapshot(
             counter = counter,
@@ -287,12 +337,15 @@ class TesbihPhysicsEngine {
                     velocity = bead.speed,
                     beadNumber = bead.beadNumber,
                     hasDurakAfter = bead.hasDurakAfter,
-                    startProgress = bead.startProgress
+                    startProgress = bead.startProgress,
+                    isGlide = bead.isGlide
                 )
             },
             upperRecoilDp = upperRecoilDp,
             lowerRecoilDp = lowerRecoilDp,
-            target = target
+            target = target,
+            momentum = momentum,
+            dividerSnap = dividerSnap.coerceIn(0f, 1f)
         )
 
     private fun clearMotion() {
@@ -307,11 +360,19 @@ class TesbihPhysicsEngine {
         upperRecoilVelocity = 0f
         lowerRecoilDp = 0f
         lowerRecoilVelocity = 0f
+        dividerSnap = 0f
+        dividerSnapVelocity = 0f
     }
 
     private fun isAtZeroBoundary(): Boolean = counter <= 0 && completedRounds <= 0
 
-    private fun spawnBead(direction: Int, speed: Float, startProgress: Float) {
+    private fun spawnBead(
+        direction: Int,
+        speed: Float,
+        startProgress: Float,
+        isGlide: Boolean = false,
+        carryMomentum: Float = 0f
+    ) {
         val beadNumber = computeBeadNumber(direction)
         val start = startProgress.coerceIn(0f, MAX_START_PROGRESS)
         inFlight.add(
@@ -322,7 +383,9 @@ class TesbihPhysicsEngine {
                 speed = speed.coerceIn(MIN_SPAWN_VELOCITY, MAX_SPAWN_VELOCITY),
                 beadNumber = beadNumber,
                 hasDurakAfter = shouldShowDurakAfter(beadNumber),
-                startProgress = start
+                startProgress = start,
+                isGlide = isGlide,
+                carryMomentum = carryMomentum.coerceAtLeast(0f)
             )
         )
     }
@@ -380,13 +443,29 @@ class TesbihPhysicsEngine {
             }
         }
 
+        // 2b) Weighted divider-stop settle pulse.
+        if (dividerSnap != 0f || dividerSnapVelocity != 0f) {
+            dividerSnapVelocity +=
+                (-DIVIDER_SNAP_SPRING_K * dividerSnap - DIVIDER_SNAP_SPRING_C * dividerSnapVelocity) * subDt
+            dividerSnap += dividerSnapVelocity * subDt
+            if (abs(dividerSnap) < 0.004f && abs(dividerSnapVelocity) < 0.02f) {
+                dividerSnap = 0f
+                dividerSnapVelocity = 0f
+            }
+        }
+
         // 3) In-flight beads accelerate from startProgress to 1 along their
         //    direction. Semi-implicit Euler: accelerate first, then advance.
+        //    Glide beads (flick momentum) carry heavy inertia and decelerate.
         if (inFlight.isEmpty()) return
         var i = 0
         while (i < inFlight.size) {
             val bead = inFlight[i]
-            bead.speed = min(bead.speed + ACCEL_GAP_PER_SEC2 * subDt, MAX_FLIGHT_VELOCITY)
+            bead.speed = if (bead.isGlide) {
+                max(bead.speed - GLIDE_DECEL_GAP_PER_SEC2 * subDt, GLIDE_MIN_FLIGHT_SPEED)
+            } else {
+                min(bead.speed + ACCEL_GAP_PER_SEC2 * subDt, MAX_FLIGHT_VELOCITY)
+            }
             bead.progress += bead.speed * subDt
             i++
         }
@@ -433,12 +512,14 @@ class TesbihPhysicsEngine {
             upperRecoilVelocity = 0f
         }
 
+        var landedOnDivider = false
         if (bead.direction > 0) {
             val next = counter + 1
             val currentTarget = target
             if (currentTarget != null && next >= currentTarget) {
                 counter = 0
                 completedRounds += 1
+                landedOnDivider = true
                 events.add(
                     PhysicsEvent(
                         kind = PhysicsEventKind.COUNT_CHANGED,
@@ -455,6 +536,7 @@ class TesbihPhysicsEngine {
                 val milestone = currentTarget != null &&
                     counter > 0 &&
                     counter % DURAK_INTERVAL == 0
+                if (milestone) landedOnDivider = true
                 events.add(
                     PhysicsEvent(
                         kind = PhysicsEventKind.COUNT_CHANGED,
@@ -471,6 +553,9 @@ class TesbihPhysicsEngine {
             val currentTarget = target
             if (counter > 0) {
                 counter -= 1
+                // Upward drags/flicks settle at the same 33/66/99/100 dividers.
+                landedOnDivider = currentTarget != null &&
+                    (counter == 0 || counter % DURAK_INTERVAL == 0)
                 events.add(
                     PhysicsEvent(
                         kind = PhysicsEventKind.COUNT_CHANGED,
@@ -485,6 +570,8 @@ class TesbihPhysicsEngine {
             } else if (completedRounds > 0 && currentTarget != null) {
                 completedRounds -= 1
                 counter = (currentTarget - 1).coerceAtLeast(0)
+                landedOnDivider = currentTarget != null &&
+                    (counter % DURAK_INTERVAL == 0)
                 events.add(
                     PhysicsEvent(
                         kind = PhysicsEventKind.COUNT_CHANGED,
@@ -508,6 +595,26 @@ class TesbihPhysicsEngine {
                         newCounter = counter,
                         newCompletedRounds = completedRounds
                     )
+                )
+            }
+        }
+
+        // Weighted settle at divider stops (33, 66, 99/100):
+        // always give a subtle snap, and kill any ongoing flick chain.
+        if (landedOnDivider) {
+            dividerSnap = max(dividerSnap, 0.55f + 0.45f * impact)
+            dividerSnapVelocity = 0f
+        }
+        val carried = bead.carryMomentum
+        if (carried > 0f) {
+            if (!landedOnDivider && carried >= GLIDE_MIN_SPEED) {
+                val nextCarry = (carried * GLIDE_DAMPING_PER_BEAD).coerceAtLeast(0f)
+                spawnBead(
+                    direction = bead.direction,
+                    speed = carried,
+                    startProgress = 0f,
+                    isGlide = true,
+                    carryMomentum = nextCarry
                 )
             }
         }
