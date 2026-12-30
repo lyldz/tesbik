@@ -66,10 +66,13 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
 import com.lyldz.tesbik.data.BeadCut
 import com.lyldz.tesbik.data.BeadMaterial
 import com.lyldz.tesbik.data.SeriesMode
 import com.lyldz.tesbik.data.ZikirItem
+import com.lyldz.tesbik.data.parseCustomSeriesTarget
+import com.lyldz.tesbik.data.seriesModeLabel
 import com.lyldz.tesbik.ui.theme.TesbihBeadSwatch
 import com.lyldz.tesbik.ui.theme.TesbihMaterialOrder
 import com.lyldz.tesbik.ui.theme.TesbihTheme
@@ -571,6 +574,7 @@ fun TesbihSettingsSheet(
     material: BeadMaterial,
     beadCut: BeadCut,
     seriesMode: SeriesMode,
+    customSeriesTarget: Int?,
     leftHandMode: Boolean,
     showArabic: Boolean,
     tapToAdvanceEnabled: Boolean,
@@ -579,14 +583,24 @@ fun TesbihSettingsSheet(
     onSelectMaterial: (BeadMaterial) -> Unit,
     onSelectBeadCut: (BeadCut) -> Unit,
     onSelectSeriesMode: (SeriesMode) -> Unit,
+    onSetCustomSeriesTarget: (Int) -> Unit,
     onSetLeftHandMode: (Boolean) -> Unit,
     onSetShowArabic: (Boolean) -> Unit,
     onSetTapToAdvance: (Boolean) -> Unit,
     onSetWearEnabled: (Boolean) -> Unit,
     onDismissRequest: () -> Unit,
 ) {
+    val palette = TesbihTheme.palette
+    var showCustomTargetDialog by rememberSaveable { mutableStateOf(false) }
     val seriesOptions = remember {
-        listOf(SeriesMode.M33, SeriesMode.M99, SeriesMode.M100, SeriesMode.SERBEST)
+        listOf(
+            SeriesMode.M33,
+            SeriesMode.M99,
+            SeriesMode.M100,
+            SeriesMode.SERBEST,
+            SeriesMode.TESBIHAT,
+            SeriesMode.OZEL
+        )
     }
 
     TesbihSheetContainer(onDismissRequest = onDismissRequest) { closeSheet ->
@@ -635,21 +649,45 @@ fun TesbihSettingsSheet(
             Spacer(Modifier.height(16.dp))
             SectionLabel("Seri Modu")
             Spacer(Modifier.height(6.dp))
-            Row(
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .selectableGroup(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                for (mode in seriesOptions) {
-                    SeriesSegment(
-                        mode = mode,
-                        selected = mode == seriesMode,
-                        onClick = { onSelectSeriesMode(mode) },
-                        modifier = Modifier.weight(1f),
-                    )
+                for (rowIndex in 0 until 2) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        for (columnIndex in 0 until 3) {
+                            val mode = seriesOptions[rowIndex * 3 + columnIndex]
+                            SeriesSegment(
+                                label = seriesModeLabel(mode, customSeriesTarget),
+                                selected = mode == seriesMode,
+                                onClick = {
+                                    if (mode == SeriesMode.OZEL) {
+                                        showCustomTargetDialog = true
+                                    } else {
+                                        onSelectSeriesMode(mode)
+                                    }
+                                },
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                    }
                 }
             }
+            Spacer(Modifier.height(6.dp))
+            Text(
+                text = "Sübhanallah · Elhamdülillah · Allahu Ekber",
+                style = TextStyle(
+                    fontSize = 15.sp,
+                    lineHeight = 20.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = palette.textSecondary,
+                ),
+            )
 
             Spacer(Modifier.height(16.dp))
             SectionLabel("Tercihler")
@@ -682,6 +720,156 @@ fun TesbihSettingsSheet(
             Spacer(Modifier.height(14.dp))
             DailyTotalSummary(dailyTotal = dailyTotal)
             Spacer(Modifier.height(8.dp))
+        }
+    }
+
+    if (showCustomTargetDialog) {
+        CustomSeriesTargetDialog(
+            initialTarget = customSeriesTarget,
+            onConfirm = { value ->
+                showCustomTargetDialog = false
+                onSetCustomSeriesTarget(value)
+            },
+            onDismiss = { showCustomTargetDialog = false },
+        )
+    }
+}
+
+@Composable
+private fun CustomSeriesTargetDialog(
+    initialTarget: Int?,
+    onConfirm: (Int) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val palette = TesbihTheme.palette
+    var targetInput by rememberSaveable(initialTarget) {
+        mutableStateOf(initialTarget?.toString() ?: "")
+    }
+    var errorText by rememberSaveable { mutableStateOf<String?>(null) }
+    val quickTargets = remember { listOf(129, 313, 500, 1000) }
+    val shape = RoundedCornerShape(20.dp)
+
+    Dialog(onDismissRequest = onDismiss) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(shape)
+                .background(palette.surface)
+                .border(1.dp, palette.outlineStrong, shape)
+                .padding(horizontal = 20.dp, vertical = 18.dp),
+        ) {
+            Text(
+                text = "Özel Hedef",
+                style = TextStyle(
+                    fontSize = 22.sp,
+                    lineHeight = 28.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = palette.textPrimary,
+                ),
+            )
+            Spacer(Modifier.height(6.dp))
+            Text(
+                text = "1 ile 10000 arasında bir hedef sayısı gir.",
+                style = TextStyle(
+                    fontSize = 15.sp,
+                    lineHeight = 20.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = palette.textSecondary,
+                ),
+            )
+            Spacer(Modifier.height(12.dp))
+            TesbihTextField(
+                value = targetInput,
+                onValueChange = { input ->
+                    targetInput = input.filter { it.isDigit() }.take(5)
+                    errorText = null
+                },
+                label = "Hedef Sayı",
+                placeholder = "Örn. 313",
+                isError = errorText != null,
+                keyboardType = KeyboardType.Number,
+                imeAction = ImeAction.Done,
+            )
+            Spacer(Modifier.height(12.dp))
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .selectableGroup(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                for (preset in quickTargets) {
+                    val selected = targetInput.toIntOrNull() == preset
+                    val chipShape = RoundedCornerShape(12.dp)
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(48.dp)
+                            .clip(chipShape)
+                            .background(if (selected) palette.accent else palette.surfaceRaised)
+                            .border(
+                                width = if (selected) 1.5.dp else 1.dp,
+                                color = if (selected) palette.accent else palette.outlineStrong,
+                                shape = chipShape,
+                            )
+                            .selectable(
+                                selected = selected,
+                                role = Role.RadioButton,
+                                onClick = {
+                                    targetInput = preset.toString()
+                                    errorText = null
+                                },
+                            ),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = preset.toString(),
+                            style = TextStyle(
+                                fontSize = 16.sp,
+                                lineHeight = 22.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = if (selected) palette.onAccent else palette.textPrimary,
+                                fontFeatureSettings = "tnum",
+                            ),
+                            maxLines = 1,
+                        )
+                    }
+                }
+            }
+            val error = errorText
+            if (error != null) {
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    text = error,
+                    style = TextStyle(
+                        fontSize = 15.sp,
+                        lineHeight = 20.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = palette.danger,
+                    ),
+                )
+            }
+            Spacer(Modifier.height(14.dp))
+            PrimaryActionButton(
+                text = "Onayla",
+                glyph = TesbihGlyph.Check,
+                onClick = {
+                    val value = parseCustomSeriesTarget(targetInput)
+                    if (value == null) {
+                        errorText = if (targetInput.isBlank()) {
+                            "Hedef sayı boş olamaz."
+                        } else {
+                            "Hedef sayı 1 ile 10000 arasında olmalı."
+                        }
+                    } else {
+                        onConfirm(value)
+                    }
+                },
+            )
+            Spacer(Modifier.height(4.dp))
+            SecondaryTextButton(
+                text = "Vazgeç",
+                onClick = onDismiss,
+            )
         }
     }
 }
@@ -799,7 +987,7 @@ private fun MaterialOptionRow(
 
 @Composable
 private fun SeriesSegment(
-    mode: SeriesMode,
+    label: String,
     selected: Boolean,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
@@ -824,7 +1012,7 @@ private fun SeriesSegment(
         contentAlignment = Alignment.Center,
     ) {
         Text(
-            text = mode.label,
+            text = label,
             style = TextStyle(
                 fontSize = 16.sp,
                 lineHeight = 22.sp,
@@ -833,6 +1021,7 @@ private fun SeriesSegment(
                 fontFeatureSettings = "tnum",
             ),
             maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
         )
     }
 }

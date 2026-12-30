@@ -45,6 +45,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.graphicsLayer
@@ -62,8 +63,14 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.lyldz.tesbik.data.BeadMaterial
+import com.lyldz.tesbik.data.SeriesMode
 import com.lyldz.tesbik.data.TesbihUiState
+import com.lyldz.tesbik.data.checkpointsForSeriesMode
+import com.lyldz.tesbik.data.resolveSeriesModeTarget
+import com.lyldz.tesbik.data.seriesModeLabel
 import com.lyldz.tesbik.domain.RoundCheckpoints
+import com.lyldz.tesbik.domain.TesbihatPhase
+import com.lyldz.tesbik.domain.TesbihatPhases
 import com.lyldz.tesbik.domain.TesbihRoundModel
 import com.lyldz.tesbik.ui.theme.TesbihBeadSwatch
 import com.lyldz.tesbik.ui.theme.TesbihTheme
@@ -292,7 +299,7 @@ fun LeftControlPane(
         // Top: material + series chip -> settings sheet
         MaterialSeriesChip(
             material = state.material,
-            seriesLabel = state.seriesMode.label,
+            seriesLabel = seriesModeLabel(state.seriesMode, state.customSeriesTarget),
             onClick = {
                 onUserInteraction()
                 onOpenSettings()
@@ -309,7 +316,12 @@ fun LeftControlPane(
             verticalArrangement = Arrangement.Center,
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            val arabicText: String = state.activeZikir.arabic
+            val isTesbihat = state.seriesMode == SeriesMode.TESBIHAT
+            val tesbihatPhase = remember(state.counter, isTesbihat) {
+                if (isTesbihat) TesbihatPhases.phaseForCounter(state.counter) else null
+            }
+            val displayZikir = tesbihatPhase?.zikir ?: state.activeZikir
+            val arabicText: String = displayZikir.arabic
             if (state.showArabic && arabicText.isNotBlank()) {
                 Text(
                     text = arabicText,
@@ -330,7 +342,8 @@ fun LeftControlPane(
             }
 
             ZikirNameButton(
-                name = state.activeZikir.name,
+                name = displayZikir.name,
+                showHint = !isTesbihat,
                 onClick = {
                     onUserInteraction()
                     onOpenZikirPicker()
@@ -339,13 +352,20 @@ fun LeftControlPane(
             )
             Spacer(Modifier.height(6.dp))
 
-            CounterDisplay(counter = state.counter, reducedMotion = reducedMotion)
+            CounterDisplay(
+                counter = tesbihatPhase?.localCount ?: state.counter,
+                reducedMotion = reducedMotion,
+            )
             Spacer(Modifier.height(2.dp))
 
-            val effectiveTarget = state.seriesMode.target ?: state.activeZikir.defaultTarget
-                ?.takeIf { state.activeZikir.isCustom }
+            val effectiveTarget = resolveSeriesModeTarget(
+                zikir = state.activeZikir,
+                mode = state.seriesMode,
+                customSeriesTarget = state.customSeriesTarget,
+            )
             RoundProgressSection(
                 target = effectiveTarget,
+                seriesMode = state.seriesMode,
                 counter = state.counter,
                 completedRounds = state.completedRounds,
                 reducedMotion = reducedMotion,
@@ -499,6 +519,7 @@ private fun MaterialSeriesChip(
 @Composable
 private fun ZikirNameButton(
     name: String,
+    showHint: Boolean,
     onClick: () -> Unit,
     reducedMotion: Boolean,
 ) {
@@ -543,24 +564,26 @@ private fun ZikirNameButton(
                 maxLines = if (isLong) 2 else 1,
                 overflow = TextOverflow.Ellipsis,
             )
-            Spacer(Modifier.height(2.dp))
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    text = "Zikri değiştir",
-                    style = TextStyle(
-                        fontSize = 15.sp,
-                        lineHeight = 20.sp,
-                        fontWeight = FontWeight.Medium,
-                        color = palette.textSecondary,
-                    ),
-                )
-                Spacer(Modifier.width(2.dp))
-                TesbihGlyphIcon(
-                    glyph = TesbihGlyph.ChevronRight,
-                    tint = palette.accent,
-                    modifier = Modifier.size(12.dp),
-                    strokeWidth = 2.dp,
-                )
+            if (showHint) {
+                Spacer(Modifier.height(2.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        text = "Zikri değiştir",
+                        style = TextStyle(
+                            fontSize = 15.sp,
+                            lineHeight = 20.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = palette.textSecondary,
+                        ),
+                    )
+                    Spacer(Modifier.width(2.dp))
+                    TesbihGlyphIcon(
+                        glyph = TesbihGlyph.ChevronRight,
+                        tint = palette.accent,
+                        modifier = Modifier.size(12.dp),
+                        strokeWidth = 2.dp,
+                    )
+                }
             }
         }
     }
@@ -617,14 +640,19 @@ private fun CounterDisplay(counter: Int, reducedMotion: Boolean) {
 @Composable
 private fun RoundProgressSection(
     target: Int?,
+    seriesMode: SeriesMode,
     counter: Int,
     completedRounds: Int,
     reducedMotion: Boolean,
 ) {
     val palette = TesbihTheme.palette
     val activeTarget = target?.takeIf { it > 0 }
-    val checkpoints = remember(activeTarget, counter, completedRounds) {
-        TesbihRoundModel.checkpoints(activeTarget, counter, completedRounds)
+    val isTesbihat = seriesMode == SeriesMode.TESBIHAT
+    val tesbihatPhase = remember(counter, isTesbihat) {
+        if (isTesbihat) TesbihatPhases.phaseForCounter(counter) else null
+    }
+    val checkpoints = remember(seriesMode, activeTarget, counter, completedRounds) {
+        checkpointsForSeriesMode(seriesMode, activeTarget, counter, completedRounds)
     }
     val pulse = remember { Animatable(0f) }
     var lastCompleted by remember { mutableIntStateOf(completedRounds) }
@@ -647,16 +675,20 @@ private fun RoundProgressSection(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
     ) {
-        Text(
-            text = if (activeTarget != null) "/ $activeTarget" else "Serbest",
-            style = TextStyle(
-                fontSize = 20.sp,
-                lineHeight = 26.sp,
-                fontWeight = FontWeight.SemiBold,
-                color = palette.textSecondary,
-                fontFeatureSettings = "tnum",
-            ),
-        )
+        if (tesbihatPhase != null) {
+            PhaseStatusRow(phase = tesbihatPhase, reducedMotion = reducedMotion)
+        } else {
+            Text(
+                text = if (activeTarget != null) "/ $activeTarget" else "Serbest",
+                style = TextStyle(
+                    fontSize = 20.sp,
+                    lineHeight = 26.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = palette.textSecondary,
+                    fontFeatureSettings = "tnum",
+                ),
+            )
+        }
         if (checkpoints.blocks > 0) {
             Spacer(Modifier.height(3.dp))
             CheckpointDiamonds(
@@ -671,12 +703,55 @@ private fun RoundProgressSection(
         Spacer(Modifier.height(2.dp))
         MilestoneFeedbackRow(
             target = activeTarget,
+            seriesMode = seriesMode,
             counter = counter,
             completedRounds = completedRounds,
             checkpoints = checkpoints,
             pulse = pulse,
         )
     }
+}
+
+@Composable
+private fun PhaseStatusRow(
+    phase: TesbihatPhase,
+    reducedMotion: Boolean,
+) {
+    val palette = TesbihTheme.palette
+    val pulse = remember { Animatable(0f) }
+    var lastPhaseIndex by remember { mutableIntStateOf(phase.phaseIndex) }
+    LaunchedEffect(phase.phaseIndex) {
+        if (phase.phaseIndex != lastPhaseIndex) {
+            lastPhaseIndex = phase.phaseIndex
+            if (!reducedMotion) {
+                pulse.snapTo(1f)
+                pulse.animateTo(
+                    targetValue = 0f,
+                    animationSpec = tween(durationMillis = 260, easing = FastOutSlowInEasing),
+                )
+            } else {
+                pulse.snapTo(0f)
+            }
+        }
+    }
+
+    Text(
+        text = phase.statusLabel,
+        style = TextStyle(
+            fontSize = 20.sp,
+            lineHeight = 26.sp,
+            fontWeight = FontWeight.SemiBold,
+            color = lerp(palette.textSecondary, palette.accent, pulse.value),
+            fontFeatureSettings = "tnum",
+            textAlign = TextAlign.Center,
+        ),
+        maxLines = 1,
+        modifier = Modifier.graphicsLayer {
+            val p = pulse.value
+            scaleX = 1f + 0.10f * p
+            scaleY = 1f + 0.10f * p
+        },
+    )
 }
 
 @Composable
@@ -756,22 +831,53 @@ private fun CheckpointDiamonds(
 @Composable
 private fun MilestoneFeedbackRow(
     target: Int?,
+    seriesMode: SeriesMode,
     counter: Int,
     completedRounds: Int,
     checkpoints: RoundCheckpoints,
     pulse: Animatable<Float, androidx.compose.animation.core.AnimationVector1D>,
 ) {
     val palette = TesbihTheme.palette
-    Box(
+    val measurer = rememberTextMeasurer()
+    val density = LocalDensity.current
+    BoxWithConstraints(
         modifier = Modifier
             .fillMaxWidth()
             .height(26.dp),
         contentAlignment = Alignment.Center,
     ) {
         if (completedRounds > 0) {
-            val showBugunYuz = target == TesbihRoundModel.IMAME_POSITION &&
+            val isTesbihat = seriesMode == SeriesMode.TESBIHAT
+            val showBugunYuz = !isTesbihat &&
+                target == TesbihRoundModel.IMAME_POSITION &&
                 checkpoints.milestone100 &&
                 counter <= 0
+            val label = when {
+                isTesbihat -> "Tesbihat tamamlandı · ${completedRounds}. tur"
+                showBugunYuz -> "BUGÜN YÜZ"
+                else -> "${completedRounds}. tur"
+            }
+            val desiredSp = when {
+                showBugunYuz -> 15f
+                isTesbihat -> 15f
+                else -> 16f
+            }
+            val availablePx = with(density) { (maxWidth - 4.dp).toPx() }.coerceAtLeast(1f)
+            val labelStyle = TextStyle(
+                fontWeight = FontWeight.SemiBold,
+                fontFeatureSettings = "tnum",
+            )
+            val measuredWidth = measurer.measure(
+                text = label,
+                style = labelStyle.copy(fontSize = desiredSp.sp),
+                maxLines = 1,
+                softWrap = false,
+            ).size.width
+            val fontSize = if (measuredWidth <= availablePx) {
+                desiredSp.sp
+            } else {
+                (desiredSp * availablePx / measuredWidth).coerceAtLeast(11f).sp
+            }
             Row(
                 modifier = Modifier.padding(horizontal = 2.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -810,9 +916,9 @@ private fun MilestoneFeedbackRow(
                     Spacer(Modifier.width(6.dp))
                 }
                 Text(
-                    text = if (showBugunYuz) "BUGÜN YÜZ" else "${completedRounds}. tur",
+                    text = label,
                     style = TextStyle(
-                        fontSize = if (showBugunYuz) 15.sp else 16.sp,
+                        fontSize = fontSize,
                         lineHeight = 22.sp,
                         fontWeight = FontWeight.SemiBold,
                         color = palette.accent,

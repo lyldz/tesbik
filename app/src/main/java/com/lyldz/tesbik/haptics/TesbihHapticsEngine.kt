@@ -24,6 +24,18 @@ class TesbihHapticsEngine(context: Context) {
         /** Secondary separator tick is ~45% of a normal bead collision. */
         const val DURAK_LANDED_SCALE = 0.45f
         const val DURAK_LANDED_FALLBACK_DURATION_MS = 8L
+
+        // Medium-strength double tap for Tesbihat 33/66 phase changes. Softer
+        // and shorter than the heavy milestone THUD + CLICK, but clearly more
+        // than a single normal bead click.
+        const val PHASE_TRANSITION_FIRST_SCALE = 0.62f
+        const val PHASE_TRANSITION_SECOND_SCALE = 0.46f
+        const val PHASE_TRANSITION_DOUBLE_TAP_GAP_MS = 55L
+        const val PHASE_TRANSITION_FALLBACK_FIRST_MS = 14L
+        const val PHASE_TRANSITION_FALLBACK_PAUSE_MS = 38L
+        const val PHASE_TRANSITION_FALLBACK_SECOND_MS = 16L
+        const val PHASE_TRANSITION_FALLBACK_FIRST_AMPLITUDE = 150
+        const val PHASE_TRANSITION_FALLBACK_SECOND_AMPLITUDE = 110
     }
 
     private val vibrator: Vibrator? = resolveVibrator(context.applicationContext)
@@ -70,6 +82,25 @@ class TesbihHapticsEngine(context: Context) {
                 }
             }
             playDurakLandedFallback(activeVibrator, impact)
+        } catch (_: Throwable) {
+            // Haptics must never crash the app (e.g. disabled by policy).
+        }
+    }
+
+    /**
+     * Distinct medium-strength double tap when Tesbihat advances from phase
+     * 1->2 (33) or 2->3 (66). Normal bead hits stay a single click and round
+     * milestones keep the heavier THUD + CLICK pattern.
+     */
+    fun playPhaseTransition() {
+        val activeVibrator = vibrator ?: return
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                if (playPhaseTransitionComposition(activeVibrator)) {
+                    return
+                }
+            }
+            playPhaseTransitionFallback(activeVibrator)
         } catch (_: Throwable) {
             // Haptics must never crash the app (e.g. disabled by policy).
         }
@@ -164,5 +195,38 @@ class TesbihHapticsEngine(context: Context) {
         activeVibrator.vibrate(
             VibrationEffect.createOneShot(DURAK_LANDED_FALLBACK_DURATION_MS, amplitude)
         )
+    }
+
+    @RequiresApi(Build.VERSION_CODES.R)
+    private fun playPhaseTransitionComposition(activeVibrator: Vibrator): Boolean {
+        val clickId = VibrationEffect.Composition.PRIMITIVE_CLICK
+        if (!activeVibrator.areAllPrimitivesSupported(clickId)) {
+            return false
+        }
+        val composition = VibrationEffect.startComposition()
+        composition.addPrimitive(clickId, PHASE_TRANSITION_FIRST_SCALE, 0)
+        composition.addPrimitive(
+            clickId,
+            PHASE_TRANSITION_SECOND_SCALE,
+            PHASE_TRANSITION_DOUBLE_TAP_GAP_MS.toInt()
+        )
+        activeVibrator.vibrate(composition.compose())
+        return true
+    }
+
+    private fun playPhaseTransitionFallback(activeVibrator: Vibrator) {
+        val timings = longArrayOf(
+            0L,
+            PHASE_TRANSITION_FALLBACK_FIRST_MS,
+            PHASE_TRANSITION_FALLBACK_PAUSE_MS,
+            PHASE_TRANSITION_FALLBACK_SECOND_MS
+        )
+        val amplitudes = intArrayOf(
+            0,
+            PHASE_TRANSITION_FALLBACK_FIRST_AMPLITUDE,
+            0,
+            PHASE_TRANSITION_FALLBACK_SECOND_AMPLITUDE
+        )
+        activeVibrator.vibrate(VibrationEffect.createWaveform(timings, amplitudes, -1))
     }
 }

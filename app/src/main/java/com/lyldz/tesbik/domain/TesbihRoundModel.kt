@@ -40,6 +40,7 @@ object TesbihRoundModel {
     const val ROUND_100_POSITIONS = 100
     const val DIVIDER_AFTER_FIRST = 33
     const val DIVIDER_AFTER_SECOND = 66
+    const val MAX_CUSTOM_CHECKPOINT_BLOCKS = 5
 
     /**
      * True when the round layout carries a big imame slot after the 99 beads.
@@ -165,6 +166,46 @@ object TesbihRoundModel {
         return RoundCheckpoints(
             blocks = blocks,
             filled = filled.coerceIn(0, blocks),
+            glowing = false,
+            completedRound = false,
+            milestone100 = false
+        )
+    }
+
+    /**
+     * Visual checkpoints for the custom-target series mode. The number of
+     * sections is capped at five and the fill boundaries are proportional to
+     * the target instead of the 33/66 physics thresholds. Completion still
+     * follows the same filled/glowing cue, but never uses the 100-mode
+     * milestone flag.
+     */
+    fun customCheckpoints(
+        target: Int?,
+        counter: Int,
+        completedRounds: Int
+    ): RoundCheckpoints {
+        if (target == null || target <= 0) return RoundCheckpoints.NONE
+        val blocks = (
+            (target.toLong() + CHECKPOINT_INTERVAL - 1) / CHECKPOINT_INTERVAL
+            ).toInt().coerceIn(1, MAX_CUSTOM_CHECKPOINT_BLOCKS)
+        val safeCounter = counter.coerceAtLeast(0)
+        val completed = completedRounds > 0 && safeCounter == 0
+        val reachedTarget = safeCounter >= target
+        if (completed || reachedTarget) {
+            return RoundCheckpoints(
+                blocks = blocks,
+                filled = blocks,
+                glowing = true,
+                completedRound = true,
+                milestone100 = false
+            )
+        }
+        val filled = (
+            safeCounter.toLong() * blocks / target.toLong()
+            ).toInt().coerceIn(0, blocks)
+        return RoundCheckpoints(
+            blocks = blocks,
+            filled = filled,
             glowing = false,
             completedRound = false,
             milestone100 = false
