@@ -1,5 +1,6 @@
 package com.lyldz.tesbik
 
+import android.annotation.SuppressLint
 import android.os.Bundle
 import android.view.KeyEvent
 import android.view.WindowManager
@@ -41,13 +42,11 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.lyldz.tesbik.data.BeadCut
 import com.lyldz.tesbik.data.HapticsLevel
 import com.lyldz.tesbik.data.TesbihUiState
-import com.lyldz.tesbik.input.KEY_ACTION_DOWN
-import com.lyldz.tesbik.input.KEY_ACTION_UP
 import com.lyldz.tesbik.input.VolumeKeyAdvanceSession
-import com.lyldz.tesbik.input.VolumeKeyDecision
 import com.lyldz.tesbik.input.VolumeKeyGateState
 import com.lyldz.tesbik.input.canCaptureVolumeKey
 import com.lyldz.tesbik.input.isVolumeKeyCode
+import com.lyldz.tesbik.input.resolveVolumeKeyDispatch
 import com.lyldz.tesbik.physics.PhysicsEvent
 import com.lyldz.tesbik.ui.canvas.BEAD_DIAMETER_SCREEN_FRACTION
 import com.lyldz.tesbik.ui.canvas.BEAD_HEIGHT_SCREEN_FRACTION
@@ -101,18 +100,21 @@ class MainActivity : ComponentActivity() {
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
+        if (!hasFocus) volumeKeySession.reset()
         windowFocused = hasFocus
         refreshKeepScreenOnFlag()
     }
 
     /**
-     * Intercepts volume keys before the system changes media/ringer volume or
-     * shows the volume bar. Only the first DOWN of a captured sequence counts;
-     * the full gate is evaluated on that first DOWN, not on RESUMED alone.
-     * Returning true consumes the key; false lets the normal system path run.
+     * Intercepts volume keys at the Activity dispatch level, before the window
+     * or Compose can consume them and before the system changes media/ringer
+     * volume or shows the volume bar. Only the first DOWN of a captured
+     * sequence counts; the full gate is evaluated on that first DOWN, not on
+     * RESUMED alone. Returning true consumes the key; false delegates to
+     * super.dispatchKeyEvent so the normal system path runs.
      */
-    private fun handleVolumeKey(keyCode: Int, action: Int, repeatCount: Int): Boolean {
-        if (!isVolumeKeyCode(keyCode)) return false
+    private fun handleVolumeKey(event: KeyEvent): Boolean {
+        if (!isVolumeKeyCode(event.keyCode)) return false
         val state = viewModel.uiState.value
         val captureAllowed = canCaptureVolumeKey(
             VolumeKeyGateState(
@@ -123,31 +125,24 @@ class MainActivity : ComponentActivity() {
                 blockingUiVisible = blockingUiVisible,
             )
         )
-        return when (
-            volumeKeySession.onKeyEvent(
-                keyCode = keyCode,
-                action = action,
-                repeatCount = repeatCount,
-                captureAllowed = captureAllowed,
-            )
-        ) {
-            VolumeKeyDecision.ADVANCE -> {
-                viewModel.onVolumeKeyAdvance()
-                true
-            }
-            VolumeKeyDecision.CONSUME_SWALLOW -> true
-            VolumeKeyDecision.PASS -> false
-        }
+        val decision = resolveVolumeKeyDispatch(
+            session = volumeKeySession,
+            keyCode = event.keyCode,
+            action = event.action,
+            repeatCount = event.repeatCount,
+            captureAllowed = captureAllowed,
+        )
+        if (decision.advance) viewModel.onVolumeKeyAdvance()
+        return decision.consume
     }
 
-    override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
-        if (handleVolumeKey(keyCode, KEY_ACTION_DOWN, event.repeatCount)) return true
-        return super.onKeyDown(keyCode, event)
-    }
-
-    override fun onKeyUp(keyCode: Int, event: KeyEvent): Boolean {
-        if (handleVolumeKey(keyCode, KEY_ACTION_UP, 0)) return true
-        return super.onKeyUp(keyCode, event)
+    // We override the public Activity.dispatchKeyEvent, but androidx's
+    // ComponentActivity marks its own override as library-restricted. Calling
+    // super here still delegates to androidx's KeyEventDispatcher as intended.
+    @SuppressLint("RestrictedApi")
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (handleVolumeKey(event)) return true
+        return super.dispatchKeyEvent(event)
     }
 
     override fun onDestroy() {
@@ -206,11 +201,13 @@ class MainActivity : ComponentActivity() {
                         }
                         Lifecycle.Event.ON_PAUSE -> {
                             lifecycleResumed = false
+                            volumeKeySession.reset()
                             refreshKeepScreenOnFlag()
                         }
                         Lifecycle.Event.ON_STOP -> {
                             lifecycleResumed = false
                             windowFocused = false
+                            volumeKeySession.reset()
                             viewModel.onAppBackground()
                             refreshKeepScreenOnFlag()
                         }

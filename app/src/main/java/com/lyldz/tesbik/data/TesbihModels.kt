@@ -330,7 +330,7 @@ data class TesbihUiState(
     val wearCounters: WearCounters = WearCounters(),
     val isLoaded: Boolean = false,
     val customSeriesTarget: Int? = null,
-    val volumeKeyAdvanceEnabled: Boolean = false,
+    val volumeKeyAdvanceEnabled: Boolean = true,
     val keepScreenOnEnabled: Boolean = true,
     val oledBlackEnabled: Boolean = false,
     val resetProtectionEnabled: Boolean = true

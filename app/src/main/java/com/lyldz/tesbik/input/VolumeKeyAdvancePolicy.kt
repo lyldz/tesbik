@@ -8,6 +8,7 @@ const val KEYCODE_VOLUME_UP = 24
 const val KEYCODE_VOLUME_DOWN = 25
 const val KEY_ACTION_DOWN = 0
 const val KEY_ACTION_UP = 1
+const val KEY_ACTION_MULTIPLE = 2
 
 fun isVolumeKeyCode(keyCode: Int): Boolean =
     keyCode == KEYCODE_VOLUME_UP || keyCode == KEYCODE_VOLUME_DOWN
@@ -42,6 +43,11 @@ enum class VolumeKeyDecision {
     /** Not part of a captured sequence: let the system handle the key. */
     PASS,
 }
+
+data class VolumeKeyDispatchDecision(
+    val consume: Boolean,
+    val advance: Boolean,
+)
 
 /**
  * Session tracker for one consumed volume-key sequence.
@@ -81,5 +87,35 @@ class VolumeKeyAdvanceSession {
 
     fun reset() {
         capturedKeyCode = null
+    }
+}
+
+/**
+ * Pure routing helper for Activity.dispatchKeyEvent: maps a raw key event and
+ * the current gate state to whether the event must be consumed and whether it
+ * must advance one bead. The activity only calls the view model and decides
+ * between returning true and delegating to super.dispatchKeyEvent.
+ */
+fun resolveVolumeKeyDispatch(
+    session: VolumeKeyAdvanceSession,
+    keyCode: Int,
+    action: Int,
+    repeatCount: Int,
+    captureAllowed: Boolean,
+): VolumeKeyDispatchDecision {
+    if (!isVolumeKeyCode(keyCode)) {
+        return VolumeKeyDispatchDecision(consume = false, advance = false)
+    }
+    return when (
+        session.onKeyEvent(
+            keyCode = keyCode,
+            action = action,
+            repeatCount = repeatCount,
+            captureAllowed = captureAllowed,
+        )
+    ) {
+        VolumeKeyDecision.ADVANCE -> VolumeKeyDispatchDecision(consume = true, advance = true)
+        VolumeKeyDecision.CONSUME_SWALLOW -> VolumeKeyDispatchDecision(consume = true, advance = false)
+        VolumeKeyDecision.PASS -> VolumeKeyDispatchDecision(consume = false, advance = false)
     }
 }

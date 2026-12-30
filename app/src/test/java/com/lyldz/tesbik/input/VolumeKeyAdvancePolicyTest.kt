@@ -195,4 +195,136 @@ class VolumeKeyAdvancePolicyTest {
         assertTrue(isVolumeKeyCode(KEYCODE_VOLUME_DOWN))
         assertFalse(isVolumeKeyCode(4))
     }
+
+    @Test
+    fun dispatchHelperConsumesFirstDownAndSwallowsRepeatsUpAndMultiple() {
+        for (keyCode in listOf(KEYCODE_VOLUME_UP, KEYCODE_VOLUME_DOWN)) {
+            val session = VolumeKeyAdvanceSession()
+            assertEquals(
+                VolumeKeyDispatchDecision(consume = true, advance = true),
+                resolveVolumeKeyDispatch(session, keyCode, KEY_ACTION_DOWN, 0, captureAllowed = true)
+            )
+            assertEquals(keyCode, session.activeKeyCode)
+            // Held-key repeats are swallowed and never advance another bead.
+            assertEquals(
+                VolumeKeyDispatchDecision(consume = true, advance = false),
+                resolveVolumeKeyDispatch(session, keyCode, KEY_ACTION_DOWN, 1, captureAllowed = true)
+            )
+            // ACTION_MULTIPLE of the captured sequence is swallowed too.
+            assertEquals(
+                VolumeKeyDispatchDecision(consume = true, advance = false),
+                resolveVolumeKeyDispatch(
+                    session,
+                    keyCode,
+                    KEY_ACTION_MULTIPLE,
+                    0,
+                    captureAllowed = true
+                )
+            )
+            assertEquals(keyCode, session.activeKeyCode)
+            // Matching UP is swallowed and closes the sequence.
+            assertEquals(
+                VolumeKeyDispatchDecision(consume = true, advance = false),
+                resolveVolumeKeyDispatch(session, keyCode, KEY_ACTION_UP, 0, captureAllowed = true)
+            )
+            assertNull(session.activeKeyCode)
+            // Untracked UP and ACTION_MULTIPLE pass through to super.
+            assertEquals(
+                VolumeKeyDispatchDecision(consume = false, advance = false),
+                resolveVolumeKeyDispatch(session, keyCode, KEY_ACTION_UP, 0, captureAllowed = true)
+            )
+            assertEquals(
+                VolumeKeyDispatchDecision(consume = false, advance = false),
+                resolveVolumeKeyDispatch(
+                    session,
+                    keyCode,
+                    KEY_ACTION_MULTIPLE,
+                    0,
+                    captureAllowed = true
+                )
+            )
+        }
+    }
+
+    @Test
+    fun dispatchHelperDelegatesToSuperWhenGateIsClosedOrKeyIsNotVolume() {
+        val session = VolumeKeyAdvanceSession()
+        assertEquals(
+            VolumeKeyDispatchDecision(consume = false, advance = false),
+            resolveVolumeKeyDispatch(
+                session,
+                KEYCODE_VOLUME_UP,
+                KEY_ACTION_DOWN,
+                0,
+                captureAllowed = false
+            )
+        )
+        assertNull(session.activeKeyCode)
+        // The rejected sequence's repeats and UP are left to super as well.
+        assertEquals(
+            VolumeKeyDispatchDecision(consume = false, advance = false),
+            resolveVolumeKeyDispatch(
+                session,
+                KEYCODE_VOLUME_UP,
+                KEY_ACTION_DOWN,
+                2,
+                captureAllowed = false
+            )
+        )
+        assertEquals(
+            VolumeKeyDispatchDecision(consume = false, advance = false),
+            resolveVolumeKeyDispatch(
+                session,
+                KEYCODE_VOLUME_UP,
+                KEY_ACTION_UP,
+                0,
+                captureAllowed = false
+            )
+        )
+        // Non-volume keys are never captured and never touch the session.
+        assertEquals(
+            VolumeKeyDispatchDecision(consume = false, advance = false),
+            resolveVolumeKeyDispatch(session, 4, KEY_ACTION_DOWN, 0, captureAllowed = true)
+        )
+        assertNull(session.activeKeyCode)
+    }
+
+    @Test
+    fun resetOnFocusLossDropsTheCapturedSequence() {
+        val session = VolumeKeyAdvanceSession()
+        assertEquals(
+            VolumeKeyDispatchDecision(consume = true, advance = true),
+            resolveVolumeKeyDispatch(
+                session,
+                KEYCODE_VOLUME_UP,
+                KEY_ACTION_DOWN,
+                0,
+                captureAllowed = true
+            )
+        )
+        // Losing window focus resets the session so no stale key stays swallowed.
+        session.reset()
+        assertNull(session.activeKeyCode)
+        assertEquals(
+            VolumeKeyDispatchDecision(consume = false, advance = false),
+            resolveVolumeKeyDispatch(
+                session,
+                KEYCODE_VOLUME_UP,
+                KEY_ACTION_UP,
+                0,
+                captureAllowed = true
+            )
+        )
+        // A fresh first DOWN after regaining focus advances again.
+        assertEquals(
+            VolumeKeyDispatchDecision(consume = true, advance = true),
+            resolveVolumeKeyDispatch(
+                session,
+                KEYCODE_VOLUME_DOWN,
+                KEY_ACTION_DOWN,
+                0,
+                captureAllowed = true
+            )
+        )
+    }
 }
