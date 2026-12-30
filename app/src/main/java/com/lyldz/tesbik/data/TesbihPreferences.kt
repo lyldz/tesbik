@@ -52,7 +52,8 @@ data class TesbihStoredState(
     val hasActiveTarget: Boolean = false,
     val wearEnabled: Boolean = true,
     val wearAlgorithmVersion: Int = BeadWearModel.WEAR_ALGORITHM_VERSION,
-    val wearCounters: WearCounters = WearCounters()
+    val wearCounters: WearCounters = WearCounters(),
+    val customSeriesTarget: Int? = null
 )
 
 /**
@@ -108,6 +109,8 @@ class TesbihPreferences(context: Context) {
             prefs[Keys.DAILY_EPOCH_DAY] = today
             prefs[Keys.SERIES_MODE] = uiState.seriesMode.name
             prefs[Keys.ACTIVE_TARGET] = activeTarget ?: FREE_TARGET_SENTINEL
+            prefs[Keys.CUSTOM_SERIES_TARGET] =
+                customSeriesTargetPreferenceValue(uiState.customSeriesTarget)
             prefs[Keys.MATERIAL] = uiState.material.name
             prefs[Keys.BEAD_CUT] = beadCutPreferenceName(uiState.beadCut)
             prefs[Keys.SOUND_ENABLED] = uiState.soundEnabled
@@ -190,7 +193,11 @@ class TesbihPreferences(context: Context) {
         val storedActiveTarget = readInt(Keys.ACTIVE_TARGET)
         val hasActiveTarget = storedActiveTarget != null
         val activeTarget = storedActiveTarget?.takeIf { it > 0 }
+        val customSeriesTarget =
+            parseCustomSeriesTargetPreference(readInt(Keys.CUSTOM_SERIES_TARGET))
         val counterTarget = when {
+            seriesMode == SeriesMode.TESBIHAT -> 99
+            seriesMode == SeriesMode.OZEL -> customSeriesTarget
             hasActiveTarget -> activeTarget
             raw.containsKey(Keys.SERIES_MODE.name) -> seriesMode.target
             else -> null
@@ -221,7 +228,8 @@ class TesbihPreferences(context: Context) {
             wearCounters = WearCounters(
                 lifetimeTotals = lifetimeTotals,
                 seeds = seeds
-            )
+            ),
+            customSeriesTarget = customSeriesTarget
         )
     }
 
@@ -286,7 +294,7 @@ class TesbihPreferences(context: Context) {
         return array.toString()
     }
 
-    private object Keys {
+    internal object Keys {
         val ACTIVE_ZIKIR_ID = stringPreferencesKey("active_zikir_id")
         val COUNTER = intPreferencesKey("counter")
         val COMPLETED_ROUNDS = intPreferencesKey("completed_rounds")
@@ -294,6 +302,7 @@ class TesbihPreferences(context: Context) {
         val DAILY_EPOCH_DAY = longPreferencesKey("daily_epoch_day")
         val SERIES_MODE = stringPreferencesKey("series_mode")
         val ACTIVE_TARGET = intPreferencesKey("active_target")
+        val CUSTOM_SERIES_TARGET = intPreferencesKey("custom_series_target")
         val MATERIAL = stringPreferencesKey("material")
         val BEAD_CUT = stringPreferencesKey("bead_cut")
         val SOUND_ENABLED = booleanPreferencesKey("sound_enabled")
@@ -317,16 +326,25 @@ class TesbihPreferences(context: Context) {
 
         /**
          * Target implied by a state snapshot when no explicit physics target
-         * override is supplied. Presets map through [SeriesMode]; custom
-         * zikirs may carry an arbitrary target in SERBEST mode.
+         * override is supplied. Delegates to [resolveSeriesModeTarget] so
+         * TESBIHAT always resolves to 99 and OZEL uses its validated custom
+         * target while the original four modes keep their behavior.
          */
-        fun resolveActiveTarget(uiState: TesbihUiState): Int? = when {
-            uiState.seriesMode != SeriesMode.SERBEST -> uiState.seriesMode.target
-            uiState.activeZikir.isCustom -> uiState.activeZikir.defaultTarget?.takeIf { it > 0 }
-            else -> null
-        }
+        fun resolveActiveTarget(uiState: TesbihUiState): Int? = resolveSeriesModeTarget(
+            zikir = uiState.activeZikir,
+            mode = uiState.seriesMode,
+            customSeriesTarget = uiState.customSeriesTarget
+        )
     }
 }
+
+/** 0 means "no custom target" in the persisted int preference. */
+internal fun customSeriesTargetPreferenceValue(target: Int?): Int =
+    sanitizeCustomSeriesTarget(target) ?: 0
+
+/** Reads the persisted int preference back into a validated target or null. */
+internal fun parseCustomSeriesTargetPreference(raw: Int?): Int? =
+    sanitizeCustomSeriesTarget(raw)
 
 /**
  * Pure enum wire mapping for the bead cut preference. Kept outside the

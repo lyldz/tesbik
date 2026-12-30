@@ -14,10 +14,13 @@ import com.lyldz.tesbik.data.TesbihPresets
 import com.lyldz.tesbik.data.TesbihStoredState
 import com.lyldz.tesbik.data.TesbihUiState
 import com.lyldz.tesbik.data.ZikirItem
+import com.lyldz.tesbik.data.isValidCustomSeriesTarget
 import com.lyldz.tesbik.data.planSeriesModeTransition
 import com.lyldz.tesbik.data.resolveSeriesModeTarget
+import com.lyldz.tesbik.data.resolveStoredSeriesState
+import com.lyldz.tesbik.data.seriesModeForTarget
 import com.lyldz.tesbik.domain.LaunchMaterialQueue
-import com.lyldz.tesbik.domain.TesbihRoundModel
+import com.lyldz.tesbik.domain.TesbihatPhases
 import com.lyldz.tesbik.haptics.TesbihHapticsEngine
 import com.lyldz.tesbik.physics.PhysicsEvent
 import com.lyldz.tesbik.physics.PhysicsEventKind
@@ -107,12 +110,8 @@ class TesbihViewModel(application: Application) : AndroidViewModel(application) 
             0
         }
         currentEpochDay = today
-        val resolvedTarget = if (stored.hasActiveTarget) {
-            stored.activeTarget
-        } else {
-            resolveTarget(active, stored.seriesMode)
-        }
-        activeTarget = resolvedTarget
+        val resolvedSeries = resolveStoredSeriesState(stored, active)
+        activeTarget = resolvedSeries.target
 
         // Old installs may already have lifetime wear without a stored seed.
         // Generate and persist one once, without touching any other data.
@@ -126,17 +125,13 @@ class TesbihViewModel(application: Application) : AndroidViewModel(application) 
             }
         }
         pendingLaunchMaterials.clear()
-        val safeCounter = TesbihRoundModel.sanitizeCounterForTarget(
-            stored.counter.coerceAtLeast(0),
-            resolvedTarget
-        )
         val state = TesbihUiState(
             activeZikir = active,
             zikirs = allZikirs,
-            counter = safeCounter,
-            completedRounds = stored.completedRounds.coerceAtLeast(0),
+            counter = resolvedSeries.counter,
+            completedRounds = resolvedSeries.completedRounds,
             dailyTotal = dailyTotal,
-            seriesMode = stored.seriesMode,
+            seriesMode = resolvedSeries.seriesMode,
             material = stored.material,
             beadCut = stored.beadCut,
             soundEnabled = stored.soundEnabled,
@@ -147,13 +142,17 @@ class TesbihViewModel(application: Application) : AndroidViewModel(application) 
             wearEnabled = stored.wearEnabled,
             wearAlgorithmVersion = stored.wearAlgorithmVersion,
             wearCounters = wearCounters,
-            isLoaded = true
+            isLoaded = true,
+            customSeriesTarget = resolvedSeries.customSeriesTarget
         )
         _uiState.value = state
         isLoaded = true
-        physicsEngine.configure(state.counter, state.completedRounds, resolvedTarget)
+        physicsEngine.configure(state.counter, state.completedRounds, resolvedSeries.target)
         if (missingSeeds.isNotEmpty()) {
             persistRequests.trySend(PersistRequest.EnsureSeeds(missingSeeds))
+        }
+        if (resolvedSeries.repaired) {
+            persist()
         }
     }
 
@@ -215,6 +214,7 @@ class TesbihViewModel(application: Application) : AndroidViewModel(application) 
             }
             ensureCurrentDay()
             val delta = event.delta
+            val previousCounter = _uiState.value.counter
             // Undo/negative events never pop a forward launch tag.
             val fallbackMaterial = _uiState.value.material
             val materialAtCount = when {
@@ -279,6 +279,17 @@ class TesbihViewModel(application: Application) : AndroidViewModel(application) 
                     isMilestone = event.isMilestone,
                     isRoundComplete = event.isRoundComplete
                 )
+                if (
+                    TesbihatPhases.shouldTriggerPhaseTransition(
+                        seriesMode = current.seriesMode,
+                        kind = event.kind,
+                        delta = delta,
+                        previousCounter = previousCounter,
+                        newCounter = event.newCounter
+                    )
+                ) {
+                    hapticsEngine.playPhaseTransition()
+                }
             }
         }
     }
@@ -372,11 +383,45 @@ class TesbihViewModel(application: Application) : AndroidViewModel(application) 
             currentMode = current.seriesMode,
             currentTarget = activeTarget,
             activeZikir = current.activeZikir,
-            newMode = mode
+            newMode = mode,
+            customSeriesTarget = current.customSeriesTarget
         ) ?: return
         _uiState.update { state ->
             state.copy(
                 seriesMode = mode,
+                counter = 0,
+                completedRounds = 0
+            )
+        }
+        activeTarget = transition.target
+        pendingLaunchMaterials.clear()
+        physicsEngine.configure(0, 0, transition.target)
+        persist()
+    }
+
+    fun setCustomSeriesTarget(value: Int) {
+        if (!isValidCustomSeriesTarget(value)) return
+        val current = _uiState.value
+        val transition = planSeriesModeTransition(
+            currentMode = current.seriesMode,
+            currentTarget = activeTarget,
+            activeZikir = current.activeZikir,
+            newMode = SeriesMode.OZEL,
+            customSeriesTarget = value
+        )
+        if (transition == null) {
+            // Same mode and target: keep the round untouched, but make sure a
+            // valid stored target is written if it was missing.
+            if (current.seriesMode == SeriesMode.OZEL && current.customSeriesTarget != value) {
+                _uiState.update { state -> state.copy(customSeriesTarget = value) }
+                persist()
+            }
+            return
+        }
+        _uiState.update { state ->
+            state.copy(
+                seriesMode = SeriesMode.OZEL,
+                customSeriesTarget = value,
                 counter = 0,
                 completedRounds = 0
             )
@@ -449,19 +494,16 @@ class TesbihViewModel(application: Application) : AndroidViewModel(application) 
         super.onCleared()
     }
 
-    private fun seriesModeForTarget(target: Int?): SeriesMode = when (target) {
-        33 -> SeriesMode.M33
-        99 -> SeriesMode.M99
-        100 -> SeriesMode.M100
-        else -> SeriesMode.SERBEST
-    }
-
     /**
      * Resolves the physics target for [zikir] under [mode]. Presets map through
      * their [SeriesMode]; custom zikirs can carry any positive target even
      * though the generic series chips only expose 33/99/100/Serbest.
      */
     private fun resolveTarget(zikir: ZikirItem, mode: SeriesMode): Int? {
-        return resolveSeriesModeTarget(zikir, mode)
+        return resolveSeriesModeTarget(
+            zikir = zikir,
+            mode = mode,
+            customSeriesTarget = _uiState.value.customSeriesTarget
+        )
     }
 }

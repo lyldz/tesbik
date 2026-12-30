@@ -303,6 +303,7 @@ private fun TesbihHome(
                 material = state.material,
                 beadCut = state.beadCut,
                 seriesMode = state.seriesMode,
+                customSeriesTarget = state.customSeriesTarget,
                 leftHandMode = state.leftHandMode,
                 showArabic = state.showArabic,
                 tapToAdvanceEnabled = state.tapToAdvanceEnabled,
@@ -319,6 +320,10 @@ private fun TesbihHome(
                 onSelectSeriesMode = { mode ->
                     touch()
                     viewModel.setSeriesMode(mode)
+                },
+                onSetCustomSeriesTarget = { value ->
+                    touch()
+                    viewModel.setCustomSeriesTarget(value)
                 },
                 onSetLeftHandMode = { enabled ->
                     touch()

@@ -1,6 +1,8 @@
 package com.lyldz.tesbik.data
 
 import com.lyldz.tesbik.domain.BeadWearModel
+import com.lyldz.tesbik.domain.RoundCheckpoints
+import com.lyldz.tesbik.domain.TesbihRoundModel
 import com.lyldz.tesbik.domain.WearCounters
 
 enum class BeadMaterial(val displayName: String, val shortName: String) {
@@ -24,8 +26,13 @@ enum class SeriesMode(val target: Int?, val label: String) {
     M33(33, "33"),
     M99(99, "99"),
     M100(100, "100"),
-    SERBEST(null, "Serbest")
+    SERBEST(null, "Serbest"),
+    TESBIHAT(99, "Tesbihat"),
+    OZEL(null, "Özel")
 }
+
+const val CUSTOM_SERIES_TARGET_MIN = 1
+const val CUSTOM_SERIES_TARGET_MAX = 10_000
 
 data class ZikirItem(
     val id: String,
@@ -39,14 +46,89 @@ data class ZikirItem(
 data class SeriesModeTransition(val target: Int?)
 
 /**
- * Resolves the physics target for [zikir] under [mode]. Presets map through
- * their [SeriesMode]; custom zikirs can carry any positive target even though
- * the generic series chips only expose 33/99/100/Serbest.
+ * True when [value] is a legal custom series target (1..10000). This range is
+ * intentionally independent from the 1..9999 limit of the zikir-add dialog.
  */
-fun resolveSeriesModeTarget(zikir: ZikirItem, mode: SeriesMode): Int? = when {
-    mode != SeriesMode.SERBEST -> mode.target
-    zikir.isCustom -> zikir.defaultTarget?.takeIf { it > 0 }
-    else -> null
+fun isValidCustomSeriesTarget(value: Int?): Boolean =
+    value != null && value in CUSTOM_SERIES_TARGET_MIN..CUSTOM_SERIES_TARGET_MAX
+
+/** Returns [value] when it is a legal custom target, otherwise null. */
+fun sanitizeCustomSeriesTarget(value: Int?): Int? =
+    value?.takeIf { isValidCustomSeriesTarget(it) }
+
+/**
+ * Parses a raw user-entered custom target. Only digits are accepted; blank,
+ * zero, negative, non-numeric and out-of-range values return null.
+ */
+fun parseCustomSeriesTarget(raw: String?): Int? {
+    val trimmed = raw?.trim().orEmpty()
+    if (trimmed.isEmpty()) return null
+    if (trimmed.any { it !in '0'..'9' }) return null
+    val parsed = trimmed.toIntOrNull() ?: return null
+    return sanitizeCustomSeriesTarget(parsed)
+}
+
+/** Alias kept for readable call sites that validate raw input. */
+fun validateCustomSeriesTarget(raw: String?): Int? = parseCustomSeriesTarget(raw)
+
+/**
+ * Resolves the physics target for [zikir] under [mode].
+ *
+ * - TESBIHAT always targets 99 (three 33-bead phases).
+ * - OZEL uses the validated [customSeriesTarget] (1..10000), or null when the
+ *   stored target is missing/invalid.
+ * - The original four modes keep their existing behavior: presets map through
+ *   their [SeriesMode], and SERBEST preserves a custom zikir's default target.
+ */
+fun resolveSeriesModeTarget(
+    zikir: ZikirItem,
+    mode: SeriesMode,
+    customSeriesTarget: Int? = null
+): Int? = when (mode) {
+    SeriesMode.TESBIHAT -> 99
+    SeriesMode.OZEL -> sanitizeCustomSeriesTarget(customSeriesTarget)
+    SeriesMode.SERBEST -> if (zikir.isCustom) {
+        zikir.defaultTarget?.takeIf { it > 0 }
+    } else {
+        null
+    }
+    else -> mode.target
+}
+
+/**
+ * Maps a zikir's default target to an automatic series mode. Only the original
+ * three fixed counts are recognized; any other target (including 313) stays
+ * SERBEST. In particular a defaultTarget of 99 maps to M99, never TESBIHAT.
+ */
+fun seriesModeForTarget(target: Int?): SeriesMode = when (target) {
+    33 -> SeriesMode.M33
+    99 -> SeriesMode.M99
+    100 -> SeriesMode.M100
+    else -> SeriesMode.SERBEST
+}
+
+/** Human-readable series label; OZEL includes its validated custom target. */
+fun seriesModeLabel(mode: SeriesMode, customSeriesTarget: Int? = null): String = when (mode) {
+    SeriesMode.OZEL -> sanitizeCustomSeriesTarget(customSeriesTarget)
+        ?.let { "Özel ($it)" }
+        ?: "Özel"
+    else -> mode.label
+}
+
+/**
+ * Checkpoint state for the active series mode. OZEL uses proportional visual
+ * sections (at most five) decoupled from the 33/66/99 physics thresholds; the
+ * original M33/M99/M100/SERBEST modes keep [TesbihRoundModel.checkpoints].
+ */
+fun checkpointsForSeriesMode(
+    seriesMode: SeriesMode,
+    target: Int?,
+    counter: Int,
+    completedRounds: Int
+): RoundCheckpoints = if (seriesMode == SeriesMode.OZEL) {
+    TesbihRoundModel.customCheckpoints(target, counter, completedRounds)
+} else {
+    TesbihRoundModel.checkpoints(target, counter, completedRounds)
 }
 
 /**
@@ -59,11 +141,129 @@ fun planSeriesModeTransition(
     currentMode: SeriesMode,
     currentTarget: Int?,
     activeZikir: ZikirItem,
-    newMode: SeriesMode
+    newMode: SeriesMode,
+    customSeriesTarget: Int? = null
 ): SeriesModeTransition? {
-    val target = resolveSeriesModeTarget(activeZikir, newMode)
+    val validCustomTarget = sanitizeCustomSeriesTarget(customSeriesTarget)
+    // OZEL cannot be entered until a valid custom target has been stored.
+    if (newMode == SeriesMode.OZEL && validCustomTarget == null) return null
+    val target = resolveSeriesModeTarget(activeZikir, newMode, validCustomTarget)
     if (newMode == currentMode && target == currentTarget) return null
     return SeriesModeTransition(target = target)
+}
+
+/**
+ * Pure result of restoring the series state from persistent storage.
+ * [repaired] is true when the stored series mode/target/counter combination
+ * was inconsistent and must be written back.
+ */
+data class ResolvedStoredSeriesState(
+    val seriesMode: SeriesMode,
+    val customSeriesTarget: Int?,
+    val target: Int?,
+    val counter: Int,
+    val completedRounds: Int,
+    val repaired: Boolean
+)
+
+/**
+ * Restores series mode, custom target, resolved target and counters from a
+ * stored snapshot.
+ *
+ * - TESBIHAT always resolves to 99 even when ACTIVE_TARGET conflicts.
+ * - OZEL uses CUSTOM_SERIES_TARGET as the source of truth even when
+ *   ACTIVE_TARGET conflicts. If no valid custom target is stored, the state is
+ *   repaired to M99/99 and incompatible round progress is reset.
+ * - The original four modes preserve ACTIVE_TARGET precedence (including the
+ *   free target sentinel) and fall back to [resolveSeriesModeTarget].
+ */
+fun resolveStoredSeriesState(
+    stored: TesbihStoredState,
+    activeZikir: ZikirItem
+): ResolvedStoredSeriesState {
+    val validCustom = sanitizeCustomSeriesTarget(stored.customSeriesTarget)
+    val storedCounter = stored.counter.coerceAtLeast(0)
+    val storedRounds = stored.completedRounds.coerceAtLeast(0)
+    val storedActiveTarget = stored.activeTarget?.takeIf { it > 0 }
+
+    return when (stored.seriesMode) {
+        SeriesMode.TESBIHAT -> {
+            val target = resolveSeriesModeTarget(activeZikir, SeriesMode.TESBIHAT, validCustom)
+            val conflict = stored.hasActiveTarget && storedActiveTarget != target
+            if (conflict) {
+                ResolvedStoredSeriesState(
+                    seriesMode = SeriesMode.TESBIHAT,
+                    customSeriesTarget = validCustom,
+                    target = target,
+                    counter = 0,
+                    completedRounds = 0,
+                    repaired = true
+                )
+            } else {
+                ResolvedStoredSeriesState(
+                    seriesMode = SeriesMode.TESBIHAT,
+                    customSeriesTarget = validCustom,
+                    target = target,
+                    counter = TesbihRoundModel.sanitizeCounterForTarget(storedCounter, target),
+                    completedRounds = storedRounds,
+                    repaired = false
+                )
+            }
+        }
+
+        SeriesMode.OZEL -> {
+            if (validCustom == null) {
+                ResolvedStoredSeriesState(
+                    seriesMode = SeriesMode.M99,
+                    customSeriesTarget = null,
+                    target = resolveSeriesModeTarget(activeZikir, SeriesMode.M99, null),
+                    counter = 0,
+                    completedRounds = 0,
+                    repaired = true
+                )
+            } else {
+                val conflict = stored.hasActiveTarget && storedActiveTarget != validCustom
+                if (conflict) {
+                    ResolvedStoredSeriesState(
+                        seriesMode = SeriesMode.OZEL,
+                        customSeriesTarget = validCustom,
+                        target = validCustom,
+                        counter = 0,
+                        completedRounds = 0,
+                        repaired = true
+                    )
+                } else {
+                    ResolvedStoredSeriesState(
+                        seriesMode = SeriesMode.OZEL,
+                        customSeriesTarget = validCustom,
+                        target = validCustom,
+                        counter = TesbihRoundModel.sanitizeCounterForTarget(
+                            storedCounter,
+                            validCustom
+                        ),
+                        completedRounds = storedRounds,
+                        repaired = false
+                    )
+                }
+            }
+        }
+
+        else -> {
+            val target = if (stored.hasActiveTarget) {
+                storedActiveTarget
+            } else {
+                resolveSeriesModeTarget(activeZikir, stored.seriesMode, validCustom)
+            }
+            ResolvedStoredSeriesState(
+                seriesMode = stored.seriesMode,
+                customSeriesTarget = validCustom,
+                target = target,
+                counter = TesbihRoundModel.sanitizeCounterForTarget(storedCounter, target),
+                completedRounds = storedRounds,
+                repaired = false
+            )
+        }
+    }
 }
 
 data class TesbihUiState(
@@ -83,5 +283,6 @@ data class TesbihUiState(
     val wearEnabled: Boolean = true,
     val wearAlgorithmVersion: Int = BeadWearModel.WEAR_ALGORITHM_VERSION,
     val wearCounters: WearCounters = WearCounters(),
-    val isLoaded: Boolean = false
+    val isLoaded: Boolean = false,
+    val customSeriesTarget: Int? = null
 )
