@@ -140,6 +140,7 @@ class TesbihDurakPhysicsTest {
         var maxFallY = -10f
         var sawFalling = false
         var sawBouncing = false
+        var previousFallingY = Float.NaN
         val dt = 1f / 120f
         var elapsed = 0f
         var step = 0
@@ -148,10 +149,20 @@ class TesbihDurakPhysicsTest {
             val stateBefore = snapBefore.duraks.first { it.beadNumber == 66 }
             if (stateBefore.phase == DurakPhase.FALLING) {
                 sawFalling = true
+                val fallingY = stateBefore.yFromGapCenterD
+                if (previousFallingY.isFinite()) {
+                    assertTrue(
+                        "falling durak moves downward from $previousFallingY to $fallingY",
+                        fallingY >= previousFallingY - 1e-5f
+                    )
+                }
                 assertTrue(
-                    "falling durak moves downward",
-                    stateBefore.yFromGapCenterD >= -0.55f
+                    "falling durak starts from the fixed upper reference and stays above the lower seat, y=$fallingY",
+                    fallingY <= TesbihPhysicsEngine.DURAK_SLOT_LOWER_Y_D + 1e-3f
                 )
+                previousFallingY = fallingY
+            } else {
+                previousFallingY = Float.NaN
             }
             if (stateBefore.phase == DurakPhase.BOUNCING) sawBouncing = true
             maxFallY = maxOf(maxFallY, stateBefore.yFromGapCenterD)

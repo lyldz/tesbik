@@ -34,20 +34,21 @@ import com.lyldz.tesbik.domain.BeadWearModel
 import com.lyldz.tesbik.domain.TesbihRoundModel
 import com.lyldz.tesbik.domain.WearMark
 import com.lyldz.tesbik.domain.WearMarkKind
-import com.lyldz.tesbik.physics.DurakStack
+import com.lyldz.tesbik.physics.PhysicsDrawFrame
 import com.lyldz.tesbik.physics.PhysicsEvent
-import com.lyldz.tesbik.physics.PhysicsSnapshot
 import com.lyldz.tesbik.physics.TesbihPhysicsEngine
 import com.lyldz.tesbik.ui.theme.TesbihPalette
 import com.lyldz.tesbik.ui.theme.WearProfile
 import com.lyldz.tesbik.ui.theme.rememberReducedMotion
 import com.lyldz.tesbik.ui.theme.wearProfileFor
 import kotlin.math.abs
+import kotlin.math.atan2
 import kotlin.math.cos
-import kotlin.math.exp
+import kotlin.math.floor
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.sin
+import kotlin.math.sqrt
 
 /** Bead diameter as a fraction of the full screen width (large, substantial beads). */
 const val BEAD_DIAMETER_SCREEN_FRACTION = 0.28f
@@ -67,9 +68,17 @@ const val BEAD_STEP_TRAVEL_RATIO = 1f + BEAD_OPEN_GAP_RATIO
 private const val MAX_FRAME_DT_SEC = TesbihPhysicsEngine.MAX_DT_SEC
 private const val DRAG_EPSILON = 0.001f
 private const val GAP_CENTER_FRACTION = 0.47f
+private const val RAD_TO_DEG = 57.29578f
 
-/** Shock-wave recoil decay per slot away from the impact point. */
-private const val RECOIL_DECAY_PER_SLOT = 0.55f
+/** Fixed capacities for the allocation-free per-frame draw buffers. */
+private const val MAX_SLOTS = 32
+private const val MAX_ITEMS = 128
+private const val MAX_MOVING_ITEMS = 48
+private const val MAX_PROBES = 64
+private const val MAX_POLES = 256
+
+private const val ITEM_KIND_BEAD = 0
+private const val ITEM_KIND_IMAME = 1
 
 /** Extra clearance beyond touching bead surfaces around a divider disk (bead diameters). */
 private const val DIVIDER_SEAT_EXTRA_RATIO = 0.40f
@@ -108,25 +117,328 @@ private const val WEAR_TRANSITION_MS = 200
 private const val MAX_WEAR_GEOMETRY_ENTRIES = 96
 private const val MAX_WEAR_STYLE_ENTRIES = 8
 
-private data class StrandBead(
-    val x: Float,
-    val y: Float,
-    val number: Int,
-    val wearBeadId: Int,
-    val kind: StrandItemKind = StrandItemKind.BEAD,
-)
-
-private enum class StrandItemKind { BEAD, IMAME }
-
 /** Real bead identity shared across 33/99/100 modes and serbest cycles. */
 private fun beadWearIdFor(number: Int): Int =
     Math.floorMod(number - 1, TesbihRoundModel.MAX_BEADS)
 
-private data class MovingProbe(
-    val number: Int,
-    val direction: Int,
-    val progress: Float,
-)
+/**
+ * Own-progress vertical trajectory of a moving bead: full travel from its
+ * source slot to its landing slot is one bead diameter plus the open gap
+ * (`d + openGap`, i.e. 2.4D). Depending only on this bead's own progress keeps
+ * rapid multi-bead pulls from summing another bead's shift and embedding into
+ * the fixed lower/upper stack.
+ */
+internal fun movingStrandItemY(
+    baseY: Float,
+    direction: Int,
+    progress: Float,
+    beadDiameterPx: Float,
+    openGapPx: Float,
+): Float = baseY + direction * progress.coerceIn(0f, 1f) * (beadDiameterPx + openGapPx)
+
+/**
+ * Reusable per-canvas buffers for the allocation-free draw path.
+ *
+ * Allocate once per size / rope node-count / palette change inside
+ * `drawWithCache`; every frame resets the counts and reuses the same
+ * [FloatArray]s, [IntArray]s and [Path] objects. The strand layout/cord pass
+ * allocates no per-frame lists, slot/curve arrays or Path objects.
+ */
+private class StrandRenderCache(
+    val ropeNodeCount: Int,
+    d: Float,
+    val h: Float,
+    sheenBrush: Brush,
+    palette: TesbihPalette,
+    lightSign: Float,
+) {
+    // Single sampled centre curve for the frame.
+    val curveX = FloatArray(ropeNodeCount)
+    val curveY = FloatArray(ropeNodeCount)
+    val curveDxDy = FloatArray(ropeNodeCount)
+    val curveArc = FloatArray(ropeNodeCount)
+
+    val upperSlotY = FloatArray(MAX_SLOTS)
+    val lowerSlotY = FloatArray(MAX_SLOTS)
+
+    val itemX = FloatArray(MAX_ITEMS)
+    val itemY = FloatArray(MAX_ITEMS)
+    val itemTilt = FloatArray(MAX_ITEMS)
+    val itemNumber = IntArray(MAX_ITEMS)
+    val itemWearId = IntArray(MAX_ITEMS)
+    val itemKind = IntArray(MAX_ITEMS)
+    var itemCount = 0
+
+    val movingX = FloatArray(MAX_MOVING_ITEMS)
+    val movingY = FloatArray(MAX_MOVING_ITEMS)
+    val movingTilt = FloatArray(MAX_MOVING_ITEMS)
+    val movingNumber = IntArray(MAX_MOVING_ITEMS)
+    val movingWearId = IntArray(MAX_MOVING_ITEMS)
+    val movingKind = IntArray(MAX_MOVING_ITEMS)
+    var movingCount = 0
+
+    val probeNumber = IntArray(MAX_PROBES)
+    val probeDirection = IntArray(MAX_PROBES)
+    val probeProgress = FloatArray(MAX_PROBES)
+    var probeCount = 0
+
+    val hiddenUpper = IntArray(MAX_PROBES)
+    var hiddenUpperCount = 0
+    val hiddenLower = IntArray(MAX_PROBES)
+    var hiddenLowerCount = 0
+
+    val poleX = FloatArray(MAX_POLES)
+    val poleY = FloatArray(MAX_POLES)
+    val poleTilt = FloatArray(MAX_POLES)
+    val poleGapBelow = BooleanArray(MAX_POLES)
+    var poleCount = 0
+
+    val cordPath = Path()
+    // Reused geometry scratch paths for bead/imame drawing (no per-frame Path
+    // allocation).
+    val beadClipPath = Path()
+    val beadBandPath = Path()
+    val beadFinePath = Path()
+    val beadWispPath = Path()
+    val imameBodyPath = Path()
+    val imameVeinAPath = Path()
+    val imameVeinBPath = Path()
+    val imameStripePath = Path()
+    val cordShadowOuter = Stroke(
+        width = d * 0.095f * 2.10f,
+        cap = StrokeCap.Round,
+        join = StrokeJoin.Round,
+    )
+    val cordShadowMid = Stroke(
+        width = d * 0.095f * 1.48f,
+        cap = StrokeCap.Round,
+        join = StrokeJoin.Round,
+    )
+    val cordShadowInner = Stroke(
+        width = d * 0.095f * 1.04f,
+        cap = StrokeCap.Round,
+        join = StrokeJoin.Round,
+    )
+    val cordBodyStroke = Stroke(
+        width = d * 0.095f,
+        cap = StrokeCap.Round,
+        join = StrokeJoin.Round,
+    )
+    val cordBaseStroke = Stroke(
+        width = d * 0.095f * 0.78f,
+        cap = StrokeCap.Round,
+        join = StrokeJoin.Round,
+    )
+    val cordHighlightStroke = Stroke(
+        width = d * 0.095f * 0.34f,
+        cap = StrokeCap.Round,
+        join = StrokeJoin.Round,
+    )
+    val cordSheenStroke = Stroke(
+        width = d * 0.095f * 0.18f,
+        cap = StrokeCap.Round,
+        join = StrokeJoin.Round,
+    )
+    val cordSheenBrush: Brush = sheenBrush
+
+    // Gradient stop arrays are immutable per palette / light direction and
+    // are reused by divider-disk and imame shading (no per-frame arrayOf).
+    val dividerCoinStops: Array<Pair<Float, Color>> = if (lightSign >= 0f) arrayOf(
+        0.00f to palette.durakGroove,
+        0.12f to palette.durakDark,
+        0.36f to palette.durakDark,
+        0.54f to palette.durakBase,
+        0.74f to palette.durakLight,
+        0.90f to palette.durakBase,
+        1.00f to palette.durakDark,
+    ) else arrayOf(
+        0.00f to palette.durakDark,
+        0.10f to palette.durakBase,
+        0.26f to palette.durakLight,
+        0.46f to palette.durakBase,
+        0.66f to palette.durakDark,
+        0.88f to palette.durakDark,
+        1.00f to palette.durakGroove,
+    )
+    val dividerFaceStops: Array<Pair<Float, Color>> = if (lightSign >= 0f) arrayOf(
+        0.00f to palette.durakDark,
+        0.20f to palette.durakDark,
+        0.46f to palette.durakBase,
+        0.70f to palette.durakLight,
+        0.88f to palette.durakBase,
+        1.00f to palette.durakDark,
+    ) else arrayOf(
+        0.00f to palette.durakDark,
+        0.12f to palette.durakBase,
+        0.30f to palette.durakLight,
+        0.54f to palette.durakBase,
+        0.80f to palette.durakDark,
+        1.00f to palette.durakDark,
+    )
+    val dividerBossStops: Array<Pair<Float, Color>> = if (lightSign >= 0f) arrayOf(
+        0.00f to palette.durakDark,
+        0.30f to palette.durakBase,
+        0.64f to palette.durakLight,
+        0.86f to palette.durakBase,
+        1.00f to palette.durakDark,
+    ) else arrayOf(
+        0.00f to palette.durakDark,
+        0.14f to palette.durakBase,
+        0.36f to palette.durakLight,
+        0.70f to palette.durakBase,
+        1.00f to palette.durakDark,
+    )
+    val imameBodyStops: Array<Pair<Float, Color>> = if (lightSign >= 0f) arrayOf(
+        0.00f to palette.beadShadow,
+        0.10f to palette.beadDeep,
+        0.28f to palette.beadCore,
+        0.48f to palette.beadMid,
+        0.72f to palette.beadLight,
+        0.90f to palette.beadHighlight,
+        1.00f to palette.beadHighlight,
+    ) else arrayOf(
+        0.00f to palette.beadHighlight,
+        0.10f to palette.beadHighlight,
+        0.28f to palette.beadLight,
+        0.52f to palette.beadMid,
+        0.72f to palette.beadCore,
+        0.90f to palette.beadDeep,
+        1.00f to palette.beadShadow,
+    )
+    val imameCollarStops: Array<Pair<Float, Color>> = if (lightSign >= 0f) arrayOf(
+        0.00f to palette.durakGroove,
+        0.12f to palette.durakDark,
+        0.36f to palette.durakDark,
+        0.56f to palette.durakBase,
+        0.78f to palette.durakLight,
+        0.92f to palette.durakBase,
+        1.00f to palette.durakDark,
+    ) else arrayOf(
+        0.00f to palette.durakDark,
+        0.08f to palette.durakBase,
+        0.22f to palette.durakLight,
+        0.44f to palette.durakBase,
+        0.64f to palette.durakDark,
+        0.88f to palette.durakDark,
+        1.00f to palette.durakGroove,
+    )
+    val imameNeckStops: Array<Pair<Float, Color>> = if (lightSign >= 0f) arrayOf(
+        0.00f to palette.durakGroove,
+        0.34f to palette.durakBase,
+        0.74f to palette.durakLight,
+        1.00f to palette.durakBase,
+    ) else arrayOf(
+        0.00f to palette.durakLight,
+        0.26f to palette.durakBase,
+        0.66f to palette.durakBase,
+        1.00f to palette.durakGroove,
+    )
+    val imameFinialStops: Array<Pair<Float, Color>> = if (lightSign >= 0f) arrayOf(
+        0.00f to palette.durakGroove,
+        0.45f to palette.durakBase,
+        1.00f to palette.durakLight,
+    ) else arrayOf(
+        0.00f to palette.durakLight,
+        0.55f to palette.durakBase,
+        1.00f to palette.durakGroove,
+    )
+    val imameBaseStops: Array<Pair<Float, Color>> = if (lightSign >= 0f) arrayOf(
+        0.00f to palette.durakGroove,
+        0.34f to palette.durakBase,
+        0.72f to palette.durakLight,
+        1.00f to palette.durakBase,
+    ) else arrayOf(
+        0.00f to palette.durakLight,
+        0.28f to palette.durakBase,
+        0.66f to palette.durakBase,
+        1.00f to palette.durakGroove,
+    )
+    val imameOutlineStops: Array<Pair<Float, Color>> = if (lightSign >= 0f) arrayOf(
+        0.00f to palette.beadShadow.copy(alpha = 0.32f),
+        0.42f to palette.beadRim.copy(alpha = 0.10f),
+        1.00f to palette.beadHighlight.copy(alpha = 0.44f),
+    ) else arrayOf(
+        0.00f to palette.beadHighlight.copy(alpha = 0.44f),
+        0.58f to palette.beadRim.copy(alpha = 0.10f),
+        1.00f to palette.beadShadow.copy(alpha = 0.32f),
+    )
+
+    // Scratch results of the last curve sample (no allocation).
+    var sampledX = 0f
+    var sampledY = 0f
+    var sampledDxDy = 0f
+    var sampledTiltDeg = 0f
+
+    fun resetFrameCounts() {
+        itemCount = 0
+        movingCount = 0
+        probeCount = 0
+        hiddenUpperCount = 0
+        hiddenLowerCount = 0
+        poleCount = 0
+    }
+
+    fun sampleAtY(y: Float) {
+        val n = ropeNodeCount
+        val u = (y / h) * (n - 1)
+        when {
+            u <= 0f -> {
+                sampledX = curveX[0]
+                sampledDxDy = curveDxDy[0]
+            }
+            u >= n - 1 -> {
+                sampledX = curveX[n - 1]
+                sampledDxDy = curveDxDy[n - 1]
+            }
+            else -> {
+                val i = u.toInt()
+                val f = u - i
+                sampledX = curveX[i] + (curveX[i + 1] - curveX[i]) * f
+                sampledDxDy = curveDxDy[i] + (curveDxDy[i + 1] - curveDxDy[i]) * f
+            }
+        }
+        sampledTiltDeg = atan2(sampledDxDy, 1f) * RAD_TO_DEG
+    }
+
+    fun sampleTiltDegAtY(y: Float): Float {
+        sampleAtY(y)
+        return sampledTiltDeg
+    }
+
+    /** Cumulative arc length at screen height [y] (linear between nodes). */
+    fun arcAtY(y: Float): Float {
+        val n = ropeNodeCount
+        val u = (y / h) * (n - 1)
+        return when {
+            u <= 0f -> curveArc[0]
+            u >= n - 1 -> curveArc[n - 1]
+            else -> {
+                val i = u.toInt()
+                val f = u - i
+                curveArc[i] + (curveArc[i + 1] - curveArc[i]) * f
+            }
+        }
+    }
+
+    /**
+     * Samples the centre curve at an arc-length position, scanning forward
+     * from [startNode]. Writes [sampledX], [sampledY] and [sampledDxDy] and
+     * returns the node index as the next hint.
+     */
+    fun sampleByArc(arcPos: Float, startNode: Int): Int {
+        val n = ropeNodeCount
+        val target = arcPos.coerceIn(0f, curveArc[n - 1])
+        var node = startNode.coerceIn(0, n - 2)
+        while (node < n - 2 && curveArc[node + 1] < target) node++
+        while (node > 0 && curveArc[node] > target) node--
+        val seg = curveArc[node + 1] - curveArc[node]
+        val f = if (seg > 1e-4f) ((target - curveArc[node]) / seg).coerceIn(0f, 1f) else 0f
+        sampledX = curveX[node] + (curveX[node + 1] - curveX[node]) * f
+        sampledY = curveY[node] + (curveY[node + 1] - curveY[node]) * f
+        sampledDxDy = curveDxDy[node] + (curveDxDy[node + 1] - curveDxDy[node]) * f
+        return node
+    }
+}
 
 /**
  * Cached backdrop resources built once per size/palette change (no per-frame
@@ -337,10 +649,10 @@ private class WearRenderCache {
  * 60-120 fps procedural tesbih strand.
  *
  * The frame loop steps [physicsEngine] with `withFrameNanos` and forwards the
- * resulting events to the ViewModel. Drawing reads `physicsEngine.snapshot`
- * directly inside the Canvas draw lambda; a per-frame `Long` state read in the
- * draw scope invalidates only the draw phase, so the rest of the screen never
- * recomposes per frame.
+ * resulting events to the ViewModel. Drawing reads the reusable
+ * `physicsEngine.prepareDrawFrame()` view directly inside the Canvas draw
+ * lambda; a per-frame `Long` state read in the draw scope invalidates only the
+ * draw phase, so the rest of the screen never recomposes per frame.
  *
  * In-flight beads use `InFlightBead.progress` verbatim: the engine already
  * starts that progress at the finger's real release point, so the hand-off
@@ -469,6 +781,26 @@ fun TesbihBeadCanvas(
             val style = wearRenderCache.getStyle(styleKey) ?: buildWearStyle(r, wearProfile).also {
                 wearRenderCache.putStyle(styleKey, it)
             }
+            physicsEngine.setViewport(
+                heightInBeadDiameters = h / d,
+                gapCenterFraction = GAP_CENTER_FRACTION,
+            )
+            val renderCache = StrandRenderCache(
+                ropeNodeCount = physicsEngine.rope.nodeCount,
+                d = d,
+                h = h,
+                sheenBrush = Brush.verticalGradient(
+                    0.00f to Color.Transparent,
+                    0.20f to palette.threadHighlight.copy(alpha = 0.68f),
+                    0.52f to palette.threadHighlight.copy(alpha = 0.40f),
+                    0.82f to palette.threadHighlight.copy(alpha = 0.58f),
+                    1.00f to Color.Transparent,
+                    startY = 0f,
+                    endY = h,
+                ),
+                palette = palette,
+                lightSign = lightSign,
+            )
             onDrawBehind {
                 // Draw-phase state read: schedules the next draw without recomposition.
                 @Suppress("UNUSED_VARIABLE")
@@ -491,7 +823,7 @@ fun TesbihBeadCanvas(
                 wearFrame.style = style
                 wearFrame.active = lifetime > 0L
                 drawStrand(
-                    snapshot = physicsEngine.snapshot,
+                    frame = physicsEngine.prepareDrawFrame(),
                     engine = physicsEngine,
                     palette = palette,
                     requestedDiameterPx = beadDiameterPx,
@@ -499,6 +831,7 @@ fun TesbihBeadCanvas(
                     wearRenderCache = wearRenderCache,
                     backdrop = backdrop,
                     lightSign = lightSign,
+                    renderCache = renderCache,
                 )
             }
         }
@@ -853,19 +1186,20 @@ private fun DrawScope.drawBeadWithWear(
     wearBeadId: Int,
     frame: WearFrame,
     renderCache: WearRenderCache,
+    drawCache: StrandRenderCache,
     depthShade: Float = 0f,
     lightSign: Float = 1f,
 ) {
     val shade = depthShade.coerceIn(0f, 1f)
     val illumination = (1.10f - 0.45f * shade).coerceIn(0.80f, 1.10f)
     if (!frame.active) {
-        drawBeadBody(cx, cy, r, palette, bodySeed, 1f, illumination, lightSign)
+        drawBeadBody(cx, cy, r, palette, bodySeed, 1f, illumination, lightSign, drawCache)
         drawDepthShade(cx, cy, r, shade)
         return
     }
     val profile = frame.profile
     if (profile == null) {
-        drawBeadBody(cx, cy, r, palette, bodySeed, 1f, illumination, lightSign)
+        drawBeadBody(cx, cy, r, palette, bodySeed, 1f, illumination, lightSign, drawCache)
         drawDepthShade(cx, cy, r, shade)
         return
     }
@@ -902,7 +1236,7 @@ private fun DrawScope.drawBeadWithWear(
     }
     val glossFactor = (1f - profile.dullness * displayEffective * 0.95f)
         .coerceIn(0.05f, 1f)
-    drawBeadBody(cx, cy, r, palette, bodySeed, glossFactor, illumination, lightSign)
+    drawBeadBody(cx, cy, r, palette, bodySeed, glossFactor, illumination, lightSign, drawCache)
 
     if (previousStage > 0 && changingStage && frame.crossfade < 1f) {
         drawBeadWear(
@@ -947,7 +1281,7 @@ private fun DrawScope.drawDepthShade(cx: Float, cy: Float, r: Float, shade: Floa
 }
 
 private fun DrawScope.drawStrand(
-    snapshot: PhysicsSnapshot,
+    frame: PhysicsDrawFrame,
     engine: TesbihPhysicsEngine,
     palette: TesbihPalette,
     requestedDiameterPx: Float,
@@ -955,6 +1289,7 @@ private fun DrawScope.drawStrand(
     wearRenderCache: WearRenderCache,
     backdrop: StrandBackdrop,
     lightSign: Float,
+    renderCache: StrandRenderCache,
 ) {
     val w = size.width
     val h = size.height
@@ -968,10 +1303,8 @@ private fun DrawScope.drawStrand(
     val gapTop = gapCenterY - openGap * 0.5f
     val gapBottom = gapCenterY + openGap * 0.5f
 
-    val upperRecoilPx = snapshot.upperRecoilDp.dp.toPx()
-    val lowerRecoilPx = snapshot.lowerRecoilDp.dp.toPx()
-    val target = snapshot.target?.takeIf { it > 0 }
-    val counter = snapshot.counter.coerceAtLeast(0)
+    val target = frame.target?.takeIf { it > 0 }
+    val counter = frame.counter.coerceAtLeast(0)
 
     val dividerSeatExtraPx = d * DIVIDER_SEAT_EXTRA_RATIO
     val imameSeatExtraPx = d * IMAME_SEAT_EXTRA_RATIO
@@ -990,6 +1323,40 @@ private fun DrawScope.drawStrand(
         else -> 0f
     }
 
+    // ---- single centre-curve sample per frame -----------------------------
+    // Curve positions, local slopes (dx/dy) and cumulative arc length are
+    // sampled once here; cord braid, beads, divider disks, imame and thread
+    // holes all reuse these buffers and the local slope.
+    val cache = renderCache
+    cache.resetFrameCounts()
+    val nodeCount = cache.ropeNodeCount
+    val ropeSample = frame.rope
+    val invSpan = 1f / (nodeCount - 1).toFloat()
+    if (ropeSample.nodeCount == nodeCount) {
+        for (i in 0 until nodeCount) {
+            val s = i * invSpan
+            cache.curveY[i] = h * s
+            cache.curveX[i] = cx + ropeSample.x[i] * d
+            // ropeSample.slope = d(x in bead diameters)/ds. Convert to the
+            // screen frame local slope dx/dy for tangents and item tilts.
+            cache.curveDxDy[i] = ropeSample.slope[i] * d / h
+        }
+    } else {
+        // Defensive fallback: straight pinned line if no rope sample is present.
+        for (i in 0 until nodeCount) {
+            val s = i * invSpan
+            cache.curveY[i] = h * s
+            cache.curveX[i] = cx
+            cache.curveDxDy[i] = 0f
+        }
+    }
+    cache.curveArc[0] = 0f
+    for (i in 1 until nodeCount) {
+        val dx = cache.curveX[i] - cache.curveX[i - 1]
+        val dy = cache.curveY[i] - cache.curveY[i - 1]
+        cache.curveArc[i] = cache.curveArc[i - 1] + sqrt(dx * dx + dy * dy)
+    }
+
     // ---- bead numbering along the strand ---------------------------------
     // Upper slot 0 (nearest the gap) is the next bead to be counted; lower
     // slot 0 is the most recently counted bead. Finite series wrap cyclically
@@ -1006,106 +1373,129 @@ private fun DrawScope.drawStrand(
         counter - index
     }
 
-    // +5 spare slots keep both columns full while recoil / gap extras / queued flights shift the strand.
-    val upperCount = (((gapTop + r) / d).toInt() + 5).coerceIn(4, 28)
-    val lowerCount = (((h - gapBottom + r) / d).toInt() + 5).coerceIn(4, 28)
+    // +5 spare slots keep both columns full while seam extras animate.
+    val upperCount = (((gapTop + r) / d).toInt() + 5).coerceIn(4, 28).coerceAtMost(MAX_SLOTS)
+    val lowerCount = (((h - gapBottom + r) / d).toInt() + 5).coerceIn(4, 28).coerceAtMost(MAX_SLOTS)
 
-    fun findUpperSlot(number: Int): Int? {
+    fun findUpperSlot(number: Int): Int {
         for (i in 0 until upperCount) {
             if (upperNumber(i) == number) return i
         }
-        return null
+        return -1
     }
 
-    fun findLowerSlot(number: Int): Int? {
+    fun findLowerSlot(number: Int): Int {
         for (j in 0 until lowerCount) {
             if (lowerNumber(j) == number) return j
         }
-        return null
+        return -1
     }
 
     // ---- drag bookkeeping ---------------------------------------------------
-    val dragSigned = if (abs(snapshot.dragProgress) > DRAG_EPSILON) {
-        snapshot.dragProgress.coerceIn(-1f, 1f)
+    val dragSigned = if (abs(frame.dragProgress) > DRAG_EPSILON) {
+        frame.dragProgress.coerceIn(-1f, 1f)
     } else {
         0f
     }
     val dragDir = if (dragSigned > 0f) 1 else if (dragSigned < 0f) -1 else 0
+
+    var pendingDown = 0
+    var pendingUp = 0
+    for (i in 0 until frame.inFlightCount) {
+        val direction = frame.inFlightDirection[i]
+        if (direction > 0) pendingDown++ else if (direction < 0) pendingUp++
+    }
 
     // Bead number of the bead currently steered by the finger (mirrors the
     // engine's own numbering so hiding / divider / landing stay in sync).
     val dragNumber: Int = if (dragDir == 0) {
         0
     } else if (dragDir > 0) {
-        val pendingDown = snapshot.inFlightBeads.count { it.direction > 0 }
         if (roundCycle != null) Math.floorMod(counter + pendingDown, roundCycle) + 1
         else counter + pendingDown + 1
     } else {
-        val pendingUp = snapshot.inFlightBeads.count { it.direction < 0 }
         if (counter > 0) (counter - pendingUp).coerceAtLeast(1)
         else if (roundCycle != null) (roundCycle - pendingUp).coerceAtLeast(0)
         else 0
     }
 
     // On the single hand-off frame where the engine has already spawned the
-    // in-flight bead but the snapshot still carries drag residue, prefer the
+    // in-flight bead but the frame still carries drag residue, prefer the
     // in-flight bead only, so the bead is never drawn twice.
-    val dragIsInFlight = dragDir != 0 && snapshot.inFlightBeads.any {
-        it.direction == dragDir && it.beadNumber == dragNumber
+    var dragIsInFlight = false
+    if (dragDir != 0) {
+        for (i in 0 until frame.inFlightCount) {
+            if (
+                frame.inFlightDirection[i] == dragDir &&
+                frame.inFlightBeadNumber[i] == dragNumber
+            ) {
+                dragIsInFlight = true
+                break
+            }
+        }
     }
     val showDragBead = dragDir != 0 && !dragIsInFlight
     val dragAmount = if (showDragBead) abs(dragSigned).coerceIn(0f, 1f) else 0f
 
     // Every bead that is currently moving either from the engine or the finger.
-    // Used to ramp divider / imame seating gaps smoothly while a bead leaves or lands.
-    val probes = ArrayList<MovingProbe>(snapshot.inFlightBeads.size + 1)
-    for (b in snapshot.inFlightBeads) {
-        probes.add(
-            MovingProbe(
-                number = b.beadNumber,
-                direction = b.direction,
-                progress = b.progress.coerceIn(0f, 1f),
-            ),
+    // Stored in reusable primitive arrays (no per-frame list allocations).
+    fun addProbe(number: Int, direction: Int, progress: Float) {
+        if (cache.probeCount >= MAX_PROBES) return
+        val idx = cache.probeCount
+        cache.probeNumber[idx] = number
+        cache.probeDirection[idx] = direction
+        cache.probeProgress[idx] = progress
+        cache.probeCount = idx + 1
+    }
+    for (i in 0 until frame.inFlightCount) {
+        addProbe(
+            frame.inFlightBeadNumber[i],
+            frame.inFlightDirection[i],
+            frame.inFlightProgress[i].coerceIn(0f, 1f),
         )
     }
     if (showDragBead) {
-        probes.add(
-            MovingProbe(
-                number = dragNumber,
-                direction = dragDir,
-                progress = dragAmount,
-            ),
-        )
+        addProbe(dragNumber, dragDir, dragAmount)
     }
 
     fun leavingProgress(numberA: Int, numberB: Int, leavingDirection: Int): Float {
         var progress = 0f
-        for (p in probes) {
-            if (p.direction == leavingDirection && (p.number == numberA || p.number == numberB) && p.progress > progress) {
-                progress = p.progress
+        for (idx in 0 until cache.probeCount) {
+            if (
+                cache.probeDirection[idx] == leavingDirection &&
+                (cache.probeNumber[idx] == numberA || cache.probeNumber[idx] == numberB) &&
+                cache.probeProgress[idx] > progress
+            ) {
+                progress = cache.probeProgress[idx]
             }
         }
         return progress.coerceIn(0f, 1f)
     }
 
-    fun nextLanding(direction: Int): MovingProbe? {
-        var best: MovingProbe? = null
-        for (p in probes) {
-            if (p.direction == direction && (best?.progress ?: -1f) < p.progress) best = p
+    fun nextLandingIndex(direction: Int): Int {
+        var best = -1
+        var bestProgress = -1f
+        for (idx in 0 until cache.probeCount) {
+            if (cache.probeDirection[idx] == direction && bestProgress < cache.probeProgress[idx]) {
+                best = idx
+                bestProgress = cache.probeProgress[idx]
+            }
         }
         return best
     }
 
     // ---- slot geometry ------------------------------------------------------
+    // Fixed reference positions for the upper and lower stationary groups.
     // Base beads are spaced exactly one diameter apart. Divider disks and the
     // elongated imame open extra seams that travel with the seam (ramping down
     // as a bead leaves and in as one lands) so nothing pops.
-    val upperSlotY = FloatArray(upperCount)
-    val lowerSlotY = FloatArray(lowerCount)
+    val upperSlotY = cache.upperSlotY
+    val lowerSlotY = cache.lowerSlotY
 
-    val incomingUpper = nextLanding(-1)
-    var upperExtra = if (incomingUpper != null) {
-        seamExtraAfter(incomingUpper.number) * incomingUpper.progress.coerceIn(0f, 1f)
+    val incomingUpperIndex = nextLandingIndex(-1)
+    var upperExtra = if (incomingUpperIndex >= 0) {
+        seamExtraAfter(cache.probeNumber[incomingUpperIndex]) *
+            cache.probeProgress[incomingUpperIndex].coerceIn(0f, 1f)
     } else {
         0f
     }
@@ -1121,11 +1511,11 @@ private fun DrawScope.drawStrand(
 
     var lowerExtra = 0f
     val lowerSlot0Number = lowerNumber(0)
-    val incomingDown = nextLanding(1)
-    if (incomingDown != null) {
+    val incomingDownIndex = nextLandingIndex(1)
+    if (incomingDownIndex >= 0) {
         val seam0 = seamExtraAfter(lowerSlot0Number)
         if (seam0 > 0f) {
-            lowerExtra += seam0 * incomingDown.progress.coerceIn(0f, 1f)
+            lowerExtra += seam0 * cache.probeProgress[incomingDownIndex].coerceIn(0f, 1f)
         }
     }
     for (j in 0 until lowerCount) {
@@ -1140,107 +1530,175 @@ private fun DrawScope.drawStrand(
         lowerSlotY[j] = gapBottom + r + j * d + lowerExtra
     }
 
-    // Total vertical scroll of the stationary groups: each active step pulls
-    // the strand down (or up) by one bead diameter. Progress is used verbatim
-    // from the engine; the drag shift matches the engine's startProgress.
-    var totalShift = 0f
-    for (b in snapshot.inFlightBeads) {
-        totalShift += b.direction * b.progress.coerceIn(0f, 1f) * d
+    fun isHiddenUpper(number: Int): Boolean {
+        for (i in 0 until cache.hiddenUpperCount) {
+            if (cache.hiddenUpper[i] == number) return true
+        }
+        return false
     }
-    if (showDragBead) totalShift += dragSigned * d
-    totalShift = totalShift.coerceIn(-5f * d, 5f * d)
 
-    val hiddenUpper = HashSet<Int>()
-    val hiddenLower = HashSet<Int>()
-    for (b in snapshot.inFlightBeads) {
-        if (b.direction > 0) hiddenUpper.add(b.beadNumber) else hiddenLower.add(b.beadNumber)
+    fun isHiddenLower(number: Int): Boolean {
+        for (i in 0 until cache.hiddenLowerCount) {
+            if (cache.hiddenLower[i] == number) return true
+        }
+        return false
+    }
+
+    for (i in 0 until frame.inFlightCount) {
+        val direction = frame.inFlightDirection[i]
+        val number = frame.inFlightBeadNumber[i]
+        if (direction > 0) {
+            if (cache.hiddenUpperCount < MAX_PROBES) {
+                cache.hiddenUpper[cache.hiddenUpperCount++] = number
+            }
+        } else {
+            if (cache.hiddenLowerCount < MAX_PROBES) {
+                cache.hiddenLower[cache.hiddenLowerCount++] = number
+            }
+        }
     }
     if (showDragBead) {
-        if (dragDir > 0) hiddenUpper.add(dragNumber) else hiddenLower.add(dragNumber)
+        if (dragDir > 0) {
+            if (cache.hiddenUpperCount < MAX_PROBES) {
+                cache.hiddenUpper[cache.hiddenUpperCount++] = dragNumber
+            }
+        } else {
+            if (cache.hiddenLowerCount < MAX_PROBES) {
+                cache.hiddenLower[cache.hiddenLowerCount++] = dragNumber
+            }
+        }
+    }
+
+    fun addItem(x: Float, y: Float, number: Int, kind: Int, tiltDeg: Float) {
+        if (cache.itemCount >= MAX_ITEMS) return
+        val idx = cache.itemCount
+        cache.itemX[idx] = x
+        cache.itemY[idx] = y
+        cache.itemTilt[idx] = tiltDeg
+        cache.itemNumber[idx] = number
+        cache.itemWearId[idx] = beadWearIdFor(number)
+        cache.itemKind[idx] = kind
+        cache.itemCount = idx + 1
     }
 
     // ---- collect stationary items and their divider seams -------------------
-    val items = ArrayList<StrandBead>(upperCount + lowerCount + 4)
+    // Both stationary groups are anchored to their own fixed reference
+    // positions: no shared totalShift and no column-wide recoil displacement.
     val cullMargin = d * 1.18f
-
     for (i in 0 until upperCount) {
         val number = upperNumber(i)
-        if (hiddenUpper.contains(number)) continue
-        val slotRecoilPx = upperRecoilPx * exp(-RECOIL_DECAY_PER_SLOT * i)
-        val y = upperSlotY[i] + totalShift + slotRecoilPx
+        if (isHiddenUpper(number)) continue
+        val y = upperSlotY[i]
         if (y + cullMargin < 0f || y - cullMargin > h) continue
-        val kind = if (engine.isImameBead(number)) StrandItemKind.IMAME else StrandItemKind.BEAD
-        items.add(StrandBead(cx, y, number, beadWearIdFor(number), kind))
+        cache.sampleAtY(y)
+        val kind = if (engine.isImameBead(number)) ITEM_KIND_IMAME else ITEM_KIND_BEAD
+        addItem(cache.sampledX, y, number, kind, cache.sampledTiltDeg)
     }
     for (j in 0 until lowerCount) {
         val number = lowerNumber(j)
-        if (hiddenLower.contains(number)) continue
-        val slotRecoilPx = lowerRecoilPx * exp(-RECOIL_DECAY_PER_SLOT * j)
-        val y = lowerSlotY[j] + totalShift + slotRecoilPx
+        if (isHiddenLower(number)) continue
+        val y = lowerSlotY[j]
         if (y + cullMargin < 0f || y - cullMargin > h) continue
-        val kind = if (engine.isImameBead(number)) StrandItemKind.IMAME else StrandItemKind.BEAD
-        items.add(StrandBead(cx, y, number, beadWearIdFor(number), kind))
+        cache.sampleAtY(y)
+        val kind = if (engine.isImameBead(number)) ITEM_KIND_IMAME else ITEM_KIND_BEAD
+        addItem(cache.sampledX, y, number, kind, cache.sampledTiltDeg)
     }
 
     // ---- collect moving items (engine in-flight + finger-held bead) ---------
-    val movingItems = ArrayList<StrandBead>(snapshot.inFlightBeads.size + 1)
+    fun addMovingItem(number: Int, direction: Int, progress: Float, baseY: Float, kind: Int) {
+        if (cache.movingCount >= MAX_MOVING_ITEMS) return
+        // Own progress only: no other bead's movement can push this bead past
+        // its landing boundary (progress 1 -> gapBottom + r for a forward bead).
+        val y = movingStrandItemY(baseY, direction, progress, d, openGap)
+        cache.sampleAtY(y)
+        val idx = cache.movingCount
+        cache.movingX[idx] = cache.sampledX
+        cache.movingY[idx] = y
+        cache.movingTilt[idx] = cache.sampledTiltDeg
+        cache.movingNumber[idx] = number
+        cache.movingWearId[idx] = beadWearIdFor(number)
+        cache.movingKind[idx] = kind
+        cache.movingCount = idx + 1
+    }
 
-    for (b in snapshot.inFlightBeads) {
-        val v = b.progress.coerceIn(0f, 1f)
-        val baseY = if (b.direction >= 0) {
-            val slot = findUpperSlot(b.beadNumber)
-            if (slot != null) upperSlotY[slot] else gapTop - r
+    for (i in 0 until frame.inFlightCount) {
+        val number = frame.inFlightBeadNumber[i]
+        val direction = frame.inFlightDirection[i]
+        val v = frame.inFlightProgress[i].coerceIn(0f, 1f)
+        val baseY = if (direction >= 0) {
+            val slot = findUpperSlot(number)
+            if (slot >= 0) upperSlotY[slot] else gapTop - r
         } else {
-            val slot = findLowerSlot(b.beadNumber)
-            if (slot != null) lowerSlotY[slot] else gapBottom + r
+            val slot = findLowerSlot(number)
+            if (slot >= 0) lowerSlotY[slot] else gapBottom + r
         }
-        val y = baseY + totalShift + b.direction * v * openGap
-        val kind = if (engine.isImameBead(b.beadNumber)) StrandItemKind.IMAME else StrandItemKind.BEAD
-        movingItems.add(
-            StrandBead(cx, y, b.beadNumber, beadWearIdFor(b.beadNumber), kind)
-        )
+        val kind = if (engine.isImameBead(number)) ITEM_KIND_IMAME else ITEM_KIND_BEAD
+        addMovingItem(number, direction, v, baseY, kind)
     }
     if (showDragBead) {
         val baseY = if (dragDir > 0) {
             val slot = findUpperSlot(dragNumber)
-            if (slot != null) upperSlotY[slot] else gapTop - r
+            if (slot >= 0) upperSlotY[slot] else gapTop - r
         } else {
             val slot = findLowerSlot(dragNumber)
-            if (slot != null) lowerSlotY[slot] else gapBottom + r
+            if (slot >= 0) lowerSlotY[slot] else gapBottom + r
         }
-        val y = baseY + totalShift + dragSigned * openGap
-        val kind = if (engine.isImameBead(dragNumber)) StrandItemKind.IMAME else StrandItemKind.BEAD
-        movingItems.add(
-            StrandBead(cx, y, dragNumber, beadWearIdFor(dragNumber), kind)
-        )
+        val kind = if (engine.isImameBead(dragNumber)) ITEM_KIND_IMAME else ITEM_KIND_BEAD
+        addMovingItem(dragNumber, dragDir, abs(dragSigned).coerceIn(0f, 1f), baseY, kind)
     }
 
     // ---- thread-hole poles exposed to the open gap --------------------------
     // Only bead poles with no neighbouring piece sitting right against them are
-    // visible to the cord; those get a tiny recessed hole shadow.
-    val allItems = ArrayList<StrandBead>(items.size + movingItems.size)
-    allItems.addAll(items)
-    allItems.addAll(movingItems)
-    val openPoles = ArrayList<Pair<Offset, Boolean>>(8)
-    for (idx in allItems.indices) {
-        val b = allItems[idx]
-        if (b.kind != StrandItemKind.BEAD) continue
+    // visible to the cord; those get a tiny recessed hole shadow sampled on the
+    // same rope curve and oriented by the local slope.
+    val totalItems = cache.itemCount + cache.movingCount
+    for (idx in 0 until totalItems) {
+        val y = if (idx < cache.itemCount) cache.itemY[idx] else cache.movingY[idx - cache.itemCount]
+        val kind = if (idx < cache.itemCount) cache.itemKind[idx] else cache.movingKind[idx - cache.itemCount]
+        if (kind != ITEM_KIND_BEAD) continue
         var topCovered = false
         var bottomCovered = false
-        for (otherIdx in allItems.indices) {
+        for (otherIdx in 0 until totalItems) {
             if (otherIdx == idx) continue
-            val o = allItems[otherIdx]
-            val otherHalf = if (o.kind == StrandItemKind.IMAME) {
+            val otherY = if (otherIdx < cache.itemCount) {
+                cache.itemY[otherIdx]
+            } else {
+                cache.movingY[otherIdx - cache.itemCount]
+            }
+            val otherKind = if (otherIdx < cache.itemCount) {
+                cache.itemKind[otherIdx]
+            } else {
+                cache.movingKind[otherIdx - cache.itemCount]
+            }
+            val otherHalf = if (otherKind == ITEM_KIND_IMAME) {
                 d * IMAME_HEIGHT_RATIO * 0.5f
             } else {
                 r
             }
-            if (o.y < b.y && (b.y - r) - (o.y + otherHalf) < d * 0.16f) topCovered = true
-            if (o.y > b.y && (o.y - otherHalf) - (b.y + r) < d * 0.16f) bottomCovered = true
+            if (otherY < y && (y - r) - (otherY + otherHalf) < d * 0.16f) topCovered = true
+            if (otherY > y && (otherY - otherHalf) - (y + r) < d * 0.16f) bottomCovered = true
             if (topCovered && bottomCovered) break
         }
-        if (!topCovered) openPoles.add(Offset(b.x, b.y - r) to false)
-        if (!bottomCovered) openPoles.add(Offset(b.x, b.y + r) to true)
+        if (!topCovered && cache.poleCount < MAX_POLES) {
+            val poleY = y - r
+            cache.sampleAtY(poleY)
+            val p = cache.poleCount
+            cache.poleX[p] = cache.sampledX
+            cache.poleY[p] = poleY
+            cache.poleTilt[p] = cache.sampledTiltDeg
+            cache.poleGapBelow[p] = false
+            cache.poleCount = p + 1
+        }
+        if (!bottomCovered && cache.poleCount < MAX_POLES) {
+            val poleY = y + r
+            cache.sampleAtY(poleY)
+            val p = cache.poleCount
+            cache.poleX[p] = cache.sampledX
+            cache.poleY[p] = poleY
+            cache.poleTilt[p] = cache.sampledTiltDeg
+            cache.poleGapBelow[p] = true
+            cache.poleCount = p + 1
+        }
     }
 
     // ---- paint -------------------------------------------------------------
@@ -1263,41 +1721,105 @@ private fun DrawScope.drawStrand(
         center = backdrop.gapGlowCenter,
     )
 
-    // 1) twisted / braided cord dead centre, full height, behind the beads
-    drawTwistedCord(cx, h, gapTop, gapBottom, gapCenterY, d, palette, dragSigned, lightSign)
+    // 1) twisted / braided cord following the sampled rope curve, full height,
+    //    behind the beads.
+    drawTwistedCord(h, gapTop, gapBottom, d, palette, lightSign, cache)
 
     // 2) drop shadows first so no bead ever casts onto its neighbour
-    for (item in items) drawItemShadow(item, d, r, lightSign)
-    for (item in movingItems) drawItemShadow(item, d, r, lightSign)
+    for (idx in 0 until cache.itemCount) {
+        drawItemShadow(
+            x = cache.itemX[idx],
+            y = cache.itemY[idx],
+            kind = cache.itemKind[idx],
+            d = d,
+            r = r,
+            lightSign = lightSign,
+        )
+    }
+    for (idx in 0 until cache.movingCount) {
+        drawItemShadow(
+            x = cache.movingX[idx],
+            y = cache.movingY[idx],
+            kind = cache.movingKind[idx],
+            d = d,
+            r = r,
+            lightSign = lightSign,
+        )
+    }
 
     // 3) bead / imame bodies + crossfaded wear overlay + edge depth falloff
-    for (item in items) {
-        drawStrandItem(item, d, r, h, gapCenterY, palette, wearFrame, wearRenderCache, lightSign)
+    for (idx in 0 until cache.itemCount) {
+        drawStrandItem(
+            x = cache.itemX[idx],
+            y = cache.itemY[idx],
+            number = cache.itemNumber[idx],
+            wearBeadId = cache.itemWearId[idx],
+            kind = cache.itemKind[idx],
+            tiltDeg = cache.itemTilt[idx],
+            d = d,
+            r = r,
+            height = h,
+            gapCenterY = gapCenterY,
+            palette = palette,
+            wearFrame = wearFrame,
+            wearRenderCache = wearRenderCache,
+            renderCache = cache,
+            lightSign = lightSign,
+        )
     }
-    for (item in movingItems) {
-        drawStrandItem(item, d, r, h, gapCenterY, palette, wearFrame, wearRenderCache, lightSign)
+    for (idx in 0 until cache.movingCount) {
+        drawStrandItem(
+            x = cache.movingX[idx],
+            y = cache.movingY[idx],
+            number = cache.movingNumber[idx],
+            wearBeadId = cache.movingWearId[idx],
+            kind = cache.movingKind[idx],
+            tiltDeg = cache.movingTilt[idx],
+            d = d,
+            r = r,
+            height = h,
+            gapCenterY = gapCenterY,
+            palette = palette,
+            wearFrame = wearFrame,
+            wearRenderCache = wearRenderCache,
+            renderCache = cache,
+            lightSign = lightSign,
+        )
     }
 
     // 3b) thread-hole recess AO at the exposed bead poles
-    for ((pole, gapBelow) in openPoles) {
-        drawThreadHole(pole.x, pole.y, gapBelow, r, d, palette, lightSign)
+    for (idx in 0 until cache.poleCount) {
+        drawThreadHole(
+            x = cache.poleX[idx],
+            poleY = cache.poleY[idx],
+            gapBelow = cache.poleGapBelow[idx],
+            r = r,
+            d = d,
+            palette = palette,
+            lightSign = lightSign,
+            tiltDeg = cache.poleTilt[idx],
+        )
     }
 
     // 4) independent durak separators: positions come straight from the
-    //    engine's physics snapshot, never attached to a bead's position.
-    val snapGlow = snapshot.dividerSnap.coerceIn(0f, 1f)
-    for (durak in snapshot.duraks) {
-        if (!durak.hasVisual) continue
-        val recoilPx = when (durak.stack) {
-            DurakStack.UPPER ->
-                upperRecoilPx * exp(-RECOIL_DECAY_PER_SLOT * durak.recoilSlot)
-            DurakStack.LOWER ->
-                lowerRecoilPx * exp(-RECOIL_DECAY_PER_SLOT * durak.recoilSlot)
-            DurakStack.FREE -> 0f
-        }
-        val y = gapCenterY + durak.yFromGapCenterD * d + recoilPx
+    //    engine's physics snapshot (including its own vertical fall), never
+    //    attached to a bead's position and with the beam following the rope.
+    val snapGlow = frame.dividerSnap.coerceIn(0f, 1f)
+    val duraks = frame.duraks
+    for (idx in 0 until duraks.count) {
+        if (!duraks.hasVisual[idx]) continue
+        val y = gapCenterY + duraks.yFromGapCenterD[idx] * d
         if (y + cullMargin < 0f || y - cullMargin > h) continue
-        drawDividerDisk(cx, y, d, palette, snapGlow, lightSign)
+        cache.sampleAtY(y)
+        val x = cache.sampledX
+        val tilt = cache.sampledTiltDeg
+        if (tilt != 0f) {
+            rotate(degrees = tilt, pivot = Offset(x, y)) {
+                drawDividerDisk(x, y, d, palette, snapGlow, lightSign, cache)
+            }
+        } else {
+            drawDividerDisk(x, y, d, palette, snapGlow, lightSign, cache)
+        }
     }
 
     // 5) cached soft vignette at top and bottom edges
@@ -1313,16 +1835,28 @@ private fun depthShadeFor(y: Float, height: Float, gapCenterY: Float): Float {
     return 0.58f * smooth
 }
 
-private fun DrawScope.drawItemShadow(item: StrandBead, d: Float, r: Float, lightSign: Float) {
-    if (item.kind == StrandItemKind.IMAME) {
-        drawImameShadow(item.x, item.y, d, lightSign)
+private fun DrawScope.drawItemShadow(
+    x: Float,
+    y: Float,
+    kind: Int,
+    d: Float,
+    r: Float,
+    lightSign: Float,
+) {
+    if (kind == ITEM_KIND_IMAME) {
+        drawImameShadow(x, y, d, lightSign)
     } else {
-        drawBeadShadow(item.x, item.y, r, lightSign)
+        drawBeadShadow(x, y, r, lightSign)
     }
 }
 
 private fun DrawScope.drawStrandItem(
-    item: StrandBead,
+    x: Float,
+    y: Float,
+    number: Int,
+    wearBeadId: Int,
+    kind: Int,
+    tiltDeg: Float,
     d: Float,
     r: Float,
     height: Float,
@@ -1330,21 +1864,28 @@ private fun DrawScope.drawStrandItem(
     palette: TesbihPalette,
     wearFrame: WearFrame,
     wearRenderCache: WearRenderCache,
+    renderCache: StrandRenderCache,
     lightSign: Float,
 ) {
-    val depthShade = depthShadeFor(item.y, height, gapCenterY)
-    if (item.kind == StrandItemKind.IMAME) {
-        drawImame(item.x, item.y, d, palette, depthShade, lightSign)
+    val depthShade = depthShadeFor(y, height, gapCenterY)
+    if (kind == ITEM_KIND_IMAME) {
+        // The elongated imame follows the local rope tangent.
+        rotate(degrees = tiltDeg, pivot = Offset(x, y)) {
+            drawImame(x, y, d, palette, depthShade, lightSign, renderCache)
+        }
     } else {
+        // Spheres keep the global key-light direction; their curve position
+        // and local slope drive the thread-hole poles around them.
         drawBeadWithWear(
-            cx = item.x,
-            cy = item.y,
+            cx = x,
+            cy = y,
             r = r,
             palette = palette,
-            bodySeed = item.number,
-            wearBeadId = item.wearBeadId,
+            bodySeed = number,
+            wearBeadId = wearBeadId,
             frame = wearFrame,
             renderCache = wearRenderCache,
+            drawCache = renderCache,
             depthShade = depthShade,
             lightSign = lightSign,
         )
@@ -1352,52 +1893,45 @@ private fun DrawScope.drawStrandItem(
 }
 
 // ---------------------------------------------------------------------------
-// Twisted / braided silk cord (burgulu ip)
+// Twisted / braided silk cord (burgulu ip) along the sampled centre curve
 // ---------------------------------------------------------------------------
 
 private fun DrawScope.drawTwistedCord(
-    cx: Float,
     height: Float,
     gapTop: Float,
     gapBottom: Float,
-    gapCenterY: Float,
     d: Float,
     palette: TesbihPalette,
-    dragSigned: Float,
     lightSign: Float,
+    cache: StrandRenderCache,
 ) {
     val y0 = 0f
     val y1 = height
     val span = y1 - y0
     if (span <= 1f) return
     val cordW = d * 0.095f
+    val nodeCount = cache.ropeNodeCount
 
-    // Subtle cord tension bow while dragging: zero at rest and at the edges,
-    // springs back smoothly with the engine's snap spring (no jitter).
-    val bow = dragSigned.coerceIn(-1f, 1f) * d * 0.045f
-    fun bowAt(y: Float): Float {
-        if (bow == 0f) return 0f
-        val t = ((y - gapCenterY) / (d * 1.65f)).coerceIn(-1f, 1f)
-        return bow * (1f - t * t) * (1f - t * t)
-    }
-
-    val centerPath = Path().apply {
-        if (bow == 0f) {
-            moveTo(cx, y0)
-            lineTo(cx, y1)
-        } else {
-            moveTo(cx, y0)
-            cubicTo(
-                cx, gapTop - d * 0.6f,
-                cx + bow, gapCenterY - d * 0.7f,
-                cx + bow, gapCenterY,
-            )
-            cubicTo(
-                cx + bow, gapCenterY + d * 0.7f,
-                cx, gapBottom + d * 0.6f,
-                cx, y1,
-            )
-        }
+    // 0) Build the centre path once per frame from the sampled curve nodes
+    //    using a Catmull-Rom cubic that passes through every node; the Path
+    //    object is reused (no per-frame allocation).
+    val centerPath = cache.cordPath
+    centerPath.reset()
+    centerPath.moveTo(cache.curveX[0], cache.curveY[0])
+    for (i in 0 until nodeCount - 1) {
+        val p0x = if (i > 0) cache.curveX[i - 1] else cache.curveX[i]
+        val p0y = if (i > 0) cache.curveY[i - 1] else cache.curveY[i]
+        val p1x = cache.curveX[i]
+        val p1y = cache.curveY[i]
+        val p2x = cache.curveX[i + 1]
+        val p2y = cache.curveY[i + 1]
+        val p3x = if (i + 2 < nodeCount) cache.curveX[i + 2] else cache.curveX[i + 1]
+        val p3y = if (i + 2 < nodeCount) cache.curveY[i + 2] else cache.curveY[i + 1]
+        val c1x = p1x + (p2x - p0x) / 6f
+        val c1y = p1y + (p2y - p0y) / 6f
+        val c2x = p2x - (p3x - p1x) / 6f
+        val c2y = p2y - (p3y - p1y) / 6f
+        centerPath.cubicTo(c1x, c1y, c2x, c2y, p2x, p2y)
     }
 
     // 1) soft cast shadow on the backdrop, shifted down-left for right light
@@ -1405,17 +1939,17 @@ private fun DrawScope.drawTwistedCord(
         drawPath(
             path = centerPath,
             color = Color.Black.copy(alpha = 0.12f),
-            style = Stroke(width = cordW * 2.10f, cap = StrokeCap.Round, join = StrokeJoin.Round),
+            style = cache.cordShadowOuter,
         )
         drawPath(
             path = centerPath,
             color = Color.Black.copy(alpha = 0.20f),
-            style = Stroke(width = cordW * 1.48f, cap = StrokeCap.Round, join = StrokeJoin.Round),
+            style = cache.cordShadowMid,
         )
         drawPath(
             path = centerPath,
             color = Color.Black.copy(alpha = 0.32f),
-            style = Stroke(width = cordW * 1.04f, cap = StrokeCap.Round, join = StrokeJoin.Round),
+            style = cache.cordShadowInner,
         )
     }
 
@@ -1423,102 +1957,119 @@ private fun DrawScope.drawTwistedCord(
     drawPath(
         path = centerPath,
         color = palette.threadShadow,
-        style = Stroke(width = cordW, cap = StrokeCap.Round, join = StrokeJoin.Round),
+        style = cache.cordBodyStroke,
     )
     translate(left = lightSign * cordW * 0.06f, top = 0f) {
         drawPath(
             path = centerPath,
             color = palette.threadBase,
-            style = Stroke(width = cordW * 0.78f, cap = StrokeCap.Round, join = StrokeJoin.Round),
+            style = cache.cordBaseStroke,
         )
     }
     translate(left = lightSign * cordW * 0.16f, top = 0f) {
         drawPath(
             path = centerPath,
             color = palette.threadHighlight.copy(alpha = 0.34f),
-            style = Stroke(width = cordW * 0.34f, cap = StrokeCap.Round, join = StrokeJoin.Round),
+            style = cache.cordHighlightStroke,
         )
     }
 
-    // 3) visible braided twist in (and just beyond) the active gap: crossing
-    //    diagonal strands with alternating groove/sheen read as a twisted cord.
+    // 3) visible braided twist in (and just beyond) the active gap. The twist
+    //    phase is anchored to the real cumulative arc length along the curve,
+    //    so bending the rope never slides the braid pattern along the silk.
     val braidStartY = (gapTop - d * 2.4f).coerceAtLeast(y0)
     val braidEndY = (gapBottom + d * 2.4f).coerceAtMost(y1)
-    val visibleLen = braidEndY - braidStartY
-    if (visibleLen > 1f) {
+    val braidStartArc = cache.arcAtY(braidStartY)
+    val braidEndArc = cache.arcAtY(braidEndY)
+    val visibleArc = braidEndArc - braidStartArc
+    if (visibleArc > 1f) {
         val twistStep = cordW * 0.82f
-        val twistCount = (visibleLen / twistStep).toInt().coerceIn(4, 90)
         val tilt = 0.60f
         val halfLen = cordW * 0.46f
         val dx = cos(tilt) * halfLen
         val dy = sin(tilt) * halfLen
         val grooveW = d * 0.014f
         val sheenW = d * 0.011f
-        for (i in 0..twistCount) {
-            val y = braidStartY + visibleLen * (i / twistCount.toFloat())
-            val ox = bowAt(y)
-            drawLine(
-                color = palette.threadShadow.copy(alpha = 0.72f),
-                start = Offset(cx + ox - dx, y - dy),
-                end = Offset(cx + ox + dx, y + dy),
-                strokeWidth = grooveW,
-                cap = StrokeCap.Round,
-            )
-            if (i < twistCount) {
-                val y2 = braidStartY + visibleLen * ((i + 0.5f) / twistCount)
-                val ox2 = bowAt(y2)
+        // Anchor the twist grid to absolute material arc length: starting from
+        // floor(braidStartArc / twistStep) * twistStep and walking fixed
+        // twistStep increments prevents the braid from stretching/sliding when
+        // visibleArc rounds differently while the rope bends.
+        var arcA = floor(braidStartArc / twistStep) * twistStep
+        var nodeHint = 0
+        var iterations = 0
+        while (arcA <= braidEndArc && iterations < 96) {
+            if (arcA >= braidStartArc) {
+                nodeHint = cache.sampleByArc(arcA, nodeHint)
+                val sx = cache.sampledX
+                val sy = cache.sampledY
+                val slope = cache.sampledDxDy
+                val tangentLen = sqrt(1f + slope * slope)
+                val tx = slope / tangentLen
+                val ty = 1f / tangentLen
+                val nx = ty
+                val ny = -tx
+                drawLine(
+                    color = palette.threadShadow.copy(alpha = 0.72f),
+                    start = Offset(sx + nx * (-dx) + tx * (-dy), sy + ny * (-dx) + ty * (-dy)),
+                    end = Offset(sx + nx * dx + tx * dy, sy + ny * dx + ty * dy),
+                    strokeWidth = grooveW,
+                    cap = StrokeCap.Round,
+                )
+            }
+            val arcB = arcA + twistStep * 0.5f
+            if (arcB <= braidEndArc && arcB >= braidStartArc) {
+                nodeHint = cache.sampleByArc(arcB, nodeHint)
+                val bx = cache.sampledX
+                val by = cache.sampledY
+                val bSlope = cache.sampledDxDy
+                val bLen = sqrt(1f + bSlope * bSlope)
+                val btx = bSlope / bLen
+                val bty = 1f / bLen
+                val bnx = bty
+                val bny = -btx
                 // opposite diagonal crossing strand + light sheen
                 drawLine(
                     color = palette.threadShadow.copy(alpha = 0.42f),
-                    start = Offset(cx + ox2 + dx * 0.80f, y2 - dy * 0.80f),
-                    end = Offset(cx + ox2 - dx * 0.80f, y2 + dy * 0.80f),
+                    start = Offset(
+                        bx + bnx * (dx * 0.80f) + btx * (-dy * 0.80f),
+                        by + bny * (dx * 0.80f) + bty * (-dy * 0.80f),
+                    ),
+                    end = Offset(
+                        bx + bnx * (-dx * 0.80f) + btx * (dy * 0.80f),
+                        by + bny * (-dx * 0.80f) + bty * (dy * 0.80f),
+                    ),
                     strokeWidth = grooveW * 0.85f,
                     cap = StrokeCap.Round,
                 )
                 drawLine(
                     color = palette.threadHighlight.copy(alpha = 0.56f),
-                    start = Offset(cx + ox2 - dx * 0.88f, y2 - dy * 0.88f),
-                    end = Offset(cx + ox2 + dx * 0.88f, y2 + dy * 0.88f),
+                    start = Offset(
+                        bx + bnx * (-dx * 0.88f) + btx * (-dy * 0.88f),
+                        by + bny * (-dx * 0.88f) + bty * (-dy * 0.88f),
+                    ),
+                    end = Offset(
+                        bx + bnx * (dx * 0.88f) + btx * (dy * 0.88f),
+                        by + bny * (dx * 0.88f) + bty * (dy * 0.88f),
+                    ),
                     strokeWidth = sheenW,
                     cap = StrokeCap.Round,
                 )
             }
+            arcA += twistStep
+            iterations++
         }
     }
 
-    // 4) continuous soft sheen down the lit side of the cord
+    // 4) continuous soft sheen down the lit side of the cord (same sampled
+    //    curve, horizontally offset; vertical gradient brush is cached).
     val sheenOffset = lightSign * cordW * 0.20f
-    val sheenPath = Path().apply {
-        if (bow == 0f) {
-            moveTo(cx + sheenOffset, y0)
-            lineTo(cx + sheenOffset, y1)
-        } else {
-            moveTo(cx + sheenOffset, y0)
-            cubicTo(
-                cx + sheenOffset, gapTop - d * 0.6f,
-                cx + bow + sheenOffset, gapCenterY - d * 0.7f,
-                cx + bow + sheenOffset, gapCenterY,
-            )
-            cubicTo(
-                cx + bow + sheenOffset, gapCenterY + d * 0.7f,
-                cx + sheenOffset, gapBottom + d * 0.6f,
-                cx + sheenOffset, y1,
-            )
-        }
+    translate(left = sheenOffset, top = 0f) {
+        drawPath(
+            path = centerPath,
+            brush = cache.cordSheenBrush,
+            style = cache.cordSheenStroke,
+        )
     }
-    drawPath(
-        path = sheenPath,
-        brush = Brush.verticalGradient(
-            0.00f to Color.Transparent,
-            0.20f to palette.threadHighlight.copy(alpha = 0.68f),
-            0.52f to palette.threadHighlight.copy(alpha = 0.40f),
-            0.82f to palette.threadHighlight.copy(alpha = 0.58f),
-            1.00f to Color.Transparent,
-            startY = y0,
-            endY = y1,
-        ),
-        style = Stroke(width = cordW * 0.18f, cap = StrokeCap.Round, join = StrokeJoin.Round),
-    )
 }
 
 /**
@@ -1527,6 +2078,26 @@ private fun DrawScope.drawTwistedCord(
  * thread-entry shadow with a barely-there lip highlight.
  */
 private fun DrawScope.drawThreadHole(
+    x: Float,
+    poleY: Float,
+    gapBelow: Boolean,
+    r: Float,
+    d: Float,
+    palette: TesbihPalette,
+    lightSign: Float,
+    tiltDeg: Float = 0f,
+) {
+    // Align the bore with the local rope tangent sampled at this pole.
+    if (tiltDeg != 0f) {
+        rotate(degrees = tiltDeg, pivot = Offset(x, poleY)) {
+            drawThreadHoleBody(x, poleY, gapBelow, r, d, palette, lightSign)
+        }
+    } else {
+        drawThreadHoleBody(x, poleY, gapBelow, r, d, palette, lightSign)
+    }
+}
+
+private fun DrawScope.drawThreadHoleBody(
     x: Float,
     poleY: Float,
     gapBelow: Boolean,
@@ -1614,6 +2185,7 @@ private fun DrawScope.drawBeadBody(
     glossFactor: Float = 1f,
     illumination: Float = 1f,
     lightSign: Float = 1f,
+    drawCache: StrandRenderCache,
 ) {
     val spec = (palette.specularStrength * glossFactor * illumination).coerceIn(0f, 1f)
     val rTone = hash01(seed, 11)
@@ -1621,7 +2193,10 @@ private fun DrawScope.drawBeadBody(
     val rVeinB = hash01(seed, 37)
     val rVeinC = hash01(seed, 53)
     val rVeinD = hash01(seed, 71)
-    val oval = Path().apply { addOval(Rect(cx - r, cy - r, cx + r, cy + r)) }
+    val oval = drawCache.beadClipPath.also {
+        it.reset()
+        it.addOval(Rect(cx - r, cy - r, cx + r, cy + r))
+    }
 
     clipPath(oval) {
         // 1) deep body: multi-stop radial gradient with key light from the
@@ -1700,9 +2275,10 @@ private fun DrawScope.drawBeadBody(
             rotate(degrees = lean, pivot = Offset(cx, cy)) {
                 val y0 = cy + (rVeinB - 0.5f) * r * 0.52f
                 val amp = r * (0.15f + 0.17f * rVeinA)
-                val band = Path().apply {
-                    moveTo(cx - r * 0.92f, y0 + amp * 0.40f)
-                    cubicTo(
+                val band = drawCache.beadBandPath.also {
+                    it.reset()
+                    it.moveTo(cx - r * 0.92f, y0 + amp * 0.40f)
+                    it.cubicTo(
                         cx - r * 0.42f, y0 - amp,
                         cx + r * 0.10f, y0 + amp * 1.15f,
                         cx + r * 0.94f, y0 - amp * 0.25f,
@@ -1737,9 +2313,10 @@ private fun DrawScope.drawBeadBody(
                 )
 
                 if (rVeinC > 0.18f) {
-                    val fine = Path().apply {
-                        moveTo(cx - r * 0.78f, y0 + r * 0.05f)
-                        cubicTo(
+                    val fine = drawCache.beadFinePath.also {
+                        it.reset()
+                        it.moveTo(cx - r * 0.78f, y0 + r * 0.05f)
+                        it.cubicTo(
                             cx - r * 0.30f, y0 - amp * 0.72f,
                             cx + r * 0.16f, y0 + amp * 0.82f,
                             cx + r * 0.72f, y0 - r * 0.02f,
@@ -1776,9 +2353,10 @@ private fun DrawScope.drawBeadBody(
 
                 if (rVeinC > 0.42f) {
                     val y1 = cy + (0.5f - rVeinB) * r * 0.84f
-                    val wisp = Path().apply {
-                        moveTo(cx - r * 0.60f, y1 - r * 0.10f)
-                        cubicTo(
+                    val wisp = drawCache.beadWispPath.also {
+                        it.reset()
+                        it.moveTo(cx - r * 0.60f, y1 - r * 0.10f)
+                        it.cubicTo(
                             cx - r * 0.22f, y1 + r * 0.22f,
                             cx + r * 0.22f, y1 - r * 0.24f,
                             cx + r * 0.66f, y1 + r * 0.08f,
@@ -1943,6 +2521,7 @@ private fun DrawScope.drawDividerDisk(
     palette: TesbihPalette,
     snapGlow: Float = 0f,
     lightSign: Float = 1f,
+    renderCache: StrandRenderCache,
 ) {
     val rx = d * DIVIDER_RX_RATIO
     val ry = d * DIVIDER_RY_RATIO
@@ -1984,23 +2563,7 @@ private fun DrawScope.drawDividerDisk(
     val bodySize = Size(rx * 2f, ry * 2f)
     drawOval(
         brush = Brush.linearGradient(
-            *(if (lightFromRight) arrayOf(
-                0.00f to palette.durakGroove,
-                0.12f to palette.durakDark,
-                0.36f to palette.durakDark,
-                0.54f to palette.durakBase,
-                0.74f to palette.durakLight,
-                0.90f to palette.durakBase,
-                1.00f to palette.durakDark,
-            ) else arrayOf(
-                0.00f to palette.durakDark,
-                0.10f to palette.durakBase,
-                0.26f to palette.durakLight,
-                0.46f to palette.durakBase,
-                0.66f to palette.durakDark,
-                0.88f to palette.durakDark,
-                1.00f to palette.durakGroove,
-            )),
+            *(renderCache.dividerCoinStops),
             start = Offset(cx - rx, cy),
             end = Offset(cx + rx, cy),
         ),
@@ -2015,21 +2578,7 @@ private fun DrawScope.drawDividerDisk(
     val faceSize = Size(faceRx * 2f, faceRy * 2f)
     drawOval(
         brush = Brush.linearGradient(
-            *(if (lightFromRight) arrayOf(
-                0.00f to palette.durakDark,
-                0.20f to palette.durakDark,
-                0.46f to palette.durakBase,
-                0.70f to palette.durakLight,
-                0.88f to palette.durakBase,
-                1.00f to palette.durakDark,
-            ) else arrayOf(
-                0.00f to palette.durakDark,
-                0.12f to palette.durakBase,
-                0.30f to palette.durakLight,
-                0.54f to palette.durakBase,
-                0.80f to palette.durakDark,
-                1.00f to palette.durakDark,
-            )),
+            *(renderCache.dividerFaceStops),
             start = Offset(cx - faceRx, cy),
             end = Offset(cx + faceRx, cy),
         ),
@@ -2142,19 +2691,7 @@ private fun DrawScope.drawDividerDisk(
     val bossRy = ry * 0.46f
     drawOval(
         brush = Brush.linearGradient(
-            *(if (lightFromRight) arrayOf(
-                0.00f to palette.durakDark,
-                0.30f to palette.durakBase,
-                0.64f to palette.durakLight,
-                0.86f to palette.durakBase,
-                1.00f to palette.durakDark,
-            ) else arrayOf(
-                0.00f to palette.durakDark,
-                0.14f to palette.durakBase,
-                0.36f to palette.durakLight,
-                0.70f to palette.durakBase,
-                1.00f to palette.durakDark,
-            )),
+            *(renderCache.dividerBossStops),
             start = Offset(cx - bossRx, cy),
             end = Offset(cx + bossRx, cy),
         ),
@@ -2201,11 +2738,12 @@ private fun DrawScope.drawDividerDisk(
 // Elongated conical/ribbed imame at position 100 (99 beads + 1 imame = 100)
 // ---------------------------------------------------------------------------
 
-private fun buildImamePath(cx: Float, cy: Float, d: Float): Path {
+private fun buildImamePath(path: Path, cx: Float, cy: Float, d: Float): Path {
     val halfHeight = d * IMAME_HEIGHT_RATIO * 0.5f
     val hw = d * 0.31f
     val top = cy - halfHeight
-    return Path().apply {
+    path.reset()
+    return path.apply {
         moveTo(cx, top)
         // right profile: finial tip -> turned neck -> ribbed cone -> collar -> base
         cubicTo(cx + hw * 0.10f, top + d * 0.05f, cx + hw * 0.20f, top + d * 0.12f, cx + hw * 0.24f, top + d * 0.20f)
@@ -2249,13 +2787,14 @@ private fun DrawScope.drawImame(
     palette: TesbihPalette,
     depthShade: Float,
     lightSign: Float,
+    drawCache: StrandRenderCache,
 ) {
     val halfHeight = d * IMAME_HEIGHT_RATIO * 0.5f
     val hw = d * 0.31f
     val top = cy - halfHeight
     val totalHeight = d * 1.78f
     val lightFromRight = lightSign >= 0f
-    val bodyPath = buildImamePath(cx, cy, d)
+    val bodyPath = buildImamePath(drawCache.imameBodyPath, cx, cy, d)
     val clipLeft = cx - hw * 1.25f
     val clipTop = top - d * 0.04f
     val clipSize = Size(hw * 2.5f, totalHeight + d * 0.08f)
@@ -2264,23 +2803,7 @@ private fun DrawScope.drawImame(
         // 1) Material body: horizontal shading lit from the strand light side.
         drawRect(
             brush = Brush.linearGradient(
-                *(if (lightFromRight) arrayOf(
-                    0.00f to palette.beadShadow,
-                    0.10f to palette.beadDeep,
-                    0.28f to palette.beadCore,
-                    0.48f to palette.beadMid,
-                    0.72f to palette.beadLight,
-                    0.90f to palette.beadHighlight,
-                    1.00f to palette.beadHighlight,
-                ) else arrayOf(
-                    0.00f to palette.beadHighlight,
-                    0.10f to palette.beadHighlight,
-                    0.28f to palette.beadLight,
-                    0.52f to palette.beadMid,
-                    0.72f to palette.beadCore,
-                    0.90f to palette.beadDeep,
-                    1.00f to palette.beadShadow,
-                )),
+                *(drawCache.imameBodyStops),
                 start = Offset(cx - hw, cy),
                 end = Offset(cx + hw, cy),
             ),
@@ -2304,9 +2827,10 @@ private fun DrawScope.drawImame(
         // 3) Subtle material veins so the imame belongs to the same stone/wood.
         if (palette.veinStrength > 0.01f) {
             val vs = palette.veinStrength
-            val veinA = Path().apply {
-                moveTo(cx - hw * 0.55f, top + d * 0.44f)
-                cubicTo(
+            val veinA = drawCache.imameVeinAPath.also {
+                it.reset()
+                it.moveTo(cx - hw * 0.55f, top + d * 0.44f)
+                it.cubicTo(
                     cx - hw * 0.10f, top + d * 0.62f,
                     cx + hw * 0.30f, top + d * 0.74f,
                     cx + hw * 0.66f, top + d * 0.98f,
@@ -2317,9 +2841,10 @@ private fun DrawScope.drawImame(
                 color = palette.beadVein.copy(alpha = 0.22f * vs),
                 style = Stroke(width = d * 0.020f, cap = StrokeCap.Round),
             )
-            val veinB = Path().apply {
-                moveTo(cx + hw * 0.42f, top + d * 0.50f)
-                cubicTo(
+            val veinB = drawCache.imameVeinBPath.also {
+                it.reset()
+                it.moveTo(cx + hw * 0.42f, top + d * 0.50f)
+                it.cubicTo(
                     cx + hw * 0.05f, top + d * 0.66f,
                     cx - hw * 0.25f, top + d * 0.80f,
                     cx - hw * 0.62f, top + d * 1.00f,
@@ -2358,23 +2883,7 @@ private fun DrawScope.drawImame(
         val collarHeight = d * 0.26f
         drawRect(
             brush = Brush.linearGradient(
-                *(if (lightFromRight) arrayOf(
-                    0.00f to palette.durakGroove,
-                    0.12f to palette.durakDark,
-                    0.36f to palette.durakDark,
-                    0.56f to palette.durakBase,
-                    0.78f to palette.durakLight,
-                    0.92f to palette.durakBase,
-                    1.00f to palette.durakDark,
-                ) else arrayOf(
-                    0.00f to palette.durakDark,
-                    0.08f to palette.durakBase,
-                    0.22f to palette.durakLight,
-                    0.44f to palette.durakBase,
-                    0.64f to palette.durakDark,
-                    0.88f to palette.durakDark,
-                    1.00f to palette.durakGroove,
-                )),
+                *(drawCache.imameCollarStops),
                 start = Offset(cx - hw, cy),
                 end = Offset(cx + hw, cy),
             ),
@@ -2435,17 +2944,7 @@ private fun DrawScope.drawImame(
         val neckHeight = d * 0.075f
         drawRect(
             brush = Brush.linearGradient(
-                *(if (lightFromRight) arrayOf(
-                    0.00f to palette.durakGroove,
-                    0.34f to palette.durakBase,
-                    0.74f to palette.durakLight,
-                    1.00f to palette.durakBase,
-                ) else arrayOf(
-                    0.00f to palette.durakLight,
-                    0.26f to palette.durakBase,
-                    0.66f to palette.durakBase,
-                    1.00f to palette.durakGroove,
-                )),
+                *(drawCache.imameNeckStops),
                 start = Offset(cx - hw * 0.6f, cy),
                 end = Offset(cx + hw * 0.6f, cy),
             ),
@@ -2455,15 +2954,7 @@ private fun DrawScope.drawImame(
         // Small finial cap at the very tip.
         drawOval(
             brush = Brush.linearGradient(
-                *(if (lightFromRight) arrayOf(
-                    0.00f to palette.durakGroove,
-                    0.45f to palette.durakBase,
-                    1.00f to palette.durakLight,
-                ) else arrayOf(
-                    0.00f to palette.durakLight,
-                    0.55f to palette.durakBase,
-                    1.00f to palette.durakGroove,
-                )),
+                *(drawCache.imameFinialStops),
                 start = Offset(cx - hw * 0.3f, top),
                 end = Offset(cx + hw * 0.3f, top + d * 0.14f),
             ),
@@ -2475,17 +2966,7 @@ private fun DrawScope.drawImame(
         val baseRingTop = top + d * 1.53f
         drawRect(
             brush = Brush.linearGradient(
-                *(if (lightFromRight) arrayOf(
-                    0.00f to palette.durakGroove,
-                    0.34f to palette.durakBase,
-                    0.72f to palette.durakLight,
-                    1.00f to palette.durakBase,
-                ) else arrayOf(
-                    0.00f to palette.durakLight,
-                    0.28f to palette.durakBase,
-                    0.66f to palette.durakBase,
-                    1.00f to palette.durakGroove,
-                )),
+                *(drawCache.imameBaseStops),
                 start = Offset(cx - hw * 0.8f, cy),
                 end = Offset(cx + hw * 0.8f, cy),
             ),
@@ -2507,9 +2988,10 @@ private fun DrawScope.drawImame(
 
         // 8) Crisp vertical specular stripe down the lit side.
         val litSide = lightSign
-        val stripe = Path().apply {
-            moveTo(cx + litSide * hw * 0.46f, top + d * 0.40f)
-            cubicTo(
+        val stripe = drawCache.imameStripePath.also {
+            it.reset()
+            it.moveTo(cx + litSide * hw * 0.46f, top + d * 0.40f)
+            it.cubicTo(
                 cx + litSide * hw * 0.50f, top + d * 0.66f,
                 cx + litSide * hw * 0.62f, top + d * 0.92f,
                 cx + litSide * hw * 0.58f, top + d * 1.14f,
@@ -2562,15 +3044,7 @@ private fun DrawScope.drawImame(
     drawPath(
         path = bodyPath,
         brush = Brush.horizontalGradient(
-            *(if (lightFromRight) arrayOf(
-                0.00f to palette.beadShadow.copy(alpha = 0.32f),
-                0.42f to palette.beadRim.copy(alpha = 0.10f),
-                1.00f to palette.beadHighlight.copy(alpha = 0.44f),
-            ) else arrayOf(
-                0.00f to palette.beadHighlight.copy(alpha = 0.44f),
-                0.58f to palette.beadRim.copy(alpha = 0.10f),
-                1.00f to palette.beadShadow.copy(alpha = 0.32f),
-            )),
+            *(drawCache.imameOutlineStops),
             startX = cx - hw,
             endX = cx + hw,
         ),

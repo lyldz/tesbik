@@ -42,7 +42,11 @@ data class PhysicsSnapshot(
     val lowerRecoilDp: Float, // alt grup dikey sekme (dp, pozitif asagi)
     val target: Int?,
     val dividerSnap: Float = 0f, // 33/66/99/100 durak oturma geri yayini (0..1)
-    val duraks: List<DurakState> = emptyList() // bagimsiz ayrac/durak fizigi konumlari
+    val duraks: List<DurakState> = emptyList(), // bagimsiz ayrac/durak fizigi konumlari
+    // Reusable sampled rope centre curve (lateral position + slope). The
+    // arrays are refreshed on every snapshot read and must be consumed before
+    // the next read; drawing copies them into its own cache once per frame.
+    val rope: RopeCurveSample = RopeCurveSample(0)
 )
 
 enum class DurakPhase {
@@ -147,7 +151,14 @@ class TesbihPhysicsEngine {
         private const val DIVIDER_SNAP_SPRING_C = 28f
         private const val SETTLE_EPSILON = 0.0005f
         private const val DRAG_EPSILON = 0.001f
-        private const val MAX_TOTAL_SHIFT_D = 5f
+
+        // Rope / bee-line response tuning (bead-diameter units).
+        const val DEFAULT_VIEWPORT_HEIGHT_D = 8.5f
+        const val DEFAULT_GAP_CENTER_FRACTION = 0.47f
+        const val MAX_BEND_DRIVE_D = 0.70f
+        const val LOCAL_RECOIL_MIN_IMPULSE_D_PER_SEC = 0.30f
+        const val LOCAL_RECOIL_MAX_IMPULSE_D_PER_SEC = 0.55f
+        const val MAX_RELEASE_VELOCITY_D_PER_SEC = 12f
     }
 
     private var counter: Int = 0
@@ -177,6 +188,17 @@ class TesbihPhysicsEngine {
     private val pendingEvents = ArrayList<PhysicsEvent>()
     private val durakDrops = LinkedHashMap<Int, DurakDrop>()
 
+    /** Pure 1D flexible rope model owned by the engine. */
+    val rope: RopeString = RopeString()
+    private val ropeSample = RopeCurveSample(rope.nodeCount)
+    private var viewportHeightD: Float = DEFAULT_VIEWPORT_HEIGHT_D
+    private var gapCenterFraction: Float = DEFAULT_GAP_CENTER_FRACTION
+
+    // Reusable allocation-free buffers for the canvas draw pass.
+    private val drawFrame = PhysicsDrawFrame(rope.nodeCount, DURAK_MARKER_NUMBERS.size)
+    private val snapshotDurakBuffer = DrawDurakBuffer(DURAK_MARKER_NUMBERS.size)
+    private val probes = ProbeBuffer()
+
     private class FlyingBead(
         val id: Long,
         val direction: Int,
@@ -197,6 +219,36 @@ class TesbihPhysicsEngine {
         var settled: Boolean
     )
 
+    /**
+     * Reusable probe storage (moving beads + active drag as seam probes).
+     * Arrays only grow if the queue outgrows the initial capacity.
+     */
+    private class ProbeBuffer(capacity: Int = 16) {
+        var count: Int = 0
+        var number = IntArray(capacity)
+        var direction = IntArray(capacity)
+        var progress = FloatArray(capacity)
+
+        fun clear() {
+            count = 0
+        }
+
+        fun add(beadNumber: Int, dir: Int, p: Float) {
+            if (count >= number.size) {
+                var newCapacity = number.size
+                while (newCapacity <= count) newCapacity *= 2
+                number = number.copyOf(newCapacity)
+                direction = direction.copyOf(newCapacity)
+                progress = progress.copyOf(newCapacity)
+            }
+            val i = count
+            number[i] = beadNumber
+            direction[i] = dir
+            progress[i] = p
+            count = i + 1
+        }
+    }
+
     fun configure(counter: Int, completedRounds: Int, target: Int?) {
         this.counter = counter.coerceAtLeast(0)
         this.completedRounds = completedRounds.coerceAtLeast(0)
@@ -215,6 +267,59 @@ class TesbihPhysicsEngine {
             durakDrops.clear()
         }
         this.target = target
+    }
+
+    /**
+     * Updates the screen mapping used to place rope forces at bead-height
+     * positions. [heightInBeadDiameters] is the canvas height divided by the
+     * bead diameter and [gapCenterFraction] is the gap centre as a fraction of
+     * the canvas height (0 = top, 1 = bottom). Pure Kotlin; safe to call on
+     * every size change.
+     */
+    fun setViewport(heightInBeadDiameters: Float, gapCenterFraction: Float) {
+        if (heightInBeadDiameters.isFinite() && heightInBeadDiameters > 0.5f) {
+            this.viewportHeightD = heightInBeadDiameters.coerceIn(1f, 64f)
+        }
+        if (gapCenterFraction.isFinite()) {
+            this.gapCenterFraction = gapCenterFraction.coerceIn(0.05f, 0.95f)
+        }
+    }
+
+    /**
+     * Feeds a horizontal finger drag to the rope. [displacementD] is the
+     * horizontal displacement from touch-down in bead-diameter units and
+     * [touchYFraction] is the touched height (0 = top, 1 = bottom). The force
+     * is weighed over the 3 rope nodes nearest to the touched height.
+     *
+     * Horizontal input is intentionally isolated from counting: it never
+     * touches [dragProgress], the counter, rounds, events, target or separators.
+     */
+    fun updateHorizontalDrag(displacementD: Float, touchYFraction: Float) {
+        if (!displacementD.isFinite() || !touchYFraction.isFinite()) return
+        rope.applyHorizontalDrag(displacementD, touchYFraction)
+    }
+
+    /**
+     * Releases the horizontal grab and transfers the finger's horizontal
+     * release velocity (bead-diameter units per second) as local momentum.
+     * Still never generates counting/durak events.
+     */
+    fun onHorizontalDragEnd(velocityDPerSec: Float, touchYFraction: Float) {
+        rope.endHorizontalDrag()
+        if (!velocityDPerSec.isFinite() || !touchYFraction.isFinite()) return
+        if (abs(velocityDPerSec) <= 0.01f) return
+        rope.addLateralImpulse(
+            yFraction = touchYFraction,
+            impulseDPerSec = velocityDPerSec.coerceIn(
+                -MAX_RELEASE_VELOCITY_D_PER_SEC,
+                MAX_RELEASE_VELOCITY_D_PER_SEC,
+            ),
+        )
+    }
+
+    /** Cancels an active horizontal drag without transferring momentum. */
+    fun cancelHorizontalDrag() {
+        rope.cancelHorizontalDrag()
     }
 
     /**
@@ -351,6 +456,8 @@ class TesbihPhysicsEngine {
             stepSub(subDt, events)
             i++
         }
+        updateRopeDrive()
+        rope.stepFrame(dt)
         return events
     }
 
@@ -378,29 +485,59 @@ class TesbihPhysicsEngine {
         TesbihRoundModel.isImamePosition(target, beadNumber)
 
     val snapshot: PhysicsSnapshot
-        get() = PhysicsSnapshot(
-            counter = counter,
-            completedRounds = completedRounds,
-            dragProgress = dragProgress,
-            isDragging = isDragging,
-            activeDirection = activeDirection,
-            inFlightBeads = inFlight.map { bead ->
-                InFlightBead(
-                    id = bead.id,
-                    direction = bead.direction,
-                    progress = bead.progress.coerceIn(0f, 1f),
-                    velocity = bead.speed,
-                    beadNumber = bead.beadNumber,
-                    hasDurakAfter = bead.hasDurakAfter,
-                    startProgress = bead.startProgress
-                )
-            },
-            upperRecoilDp = upperRecoilDp,
-            lowerRecoilDp = lowerRecoilDp,
-            target = target,
-            dividerSnap = dividerSnap.coerceIn(0f, 1f),
-            duraks = buildDurakStates()
-        )
+        get() {
+            rope.fillSample(ropeSample, rope.interpolationAlpha)
+            return PhysicsSnapshot(
+                counter = counter,
+                completedRounds = completedRounds,
+                dragProgress = dragProgress,
+                isDragging = isDragging,
+                activeDirection = activeDirection,
+                inFlightBeads = inFlight.map { bead ->
+                    InFlightBead(
+                        id = bead.id,
+                        direction = bead.direction,
+                        progress = bead.progress.coerceIn(0f, 1f),
+                        velocity = bead.speed,
+                        beadNumber = bead.beadNumber,
+                        hasDurakAfter = bead.hasDurakAfter,
+                        startProgress = bead.startProgress
+                    )
+                },
+                upperRecoilDp = upperRecoilDp,
+                lowerRecoilDp = lowerRecoilDp,
+                target = target,
+                dividerSnap = dividerSnap.coerceIn(0f, 1f),
+                duraks = buildDurakStates(),
+                rope = ropeSample,
+            )
+        }
+
+    /**
+     * Refreshes and returns the reusable allocation-free draw view for the
+     * canvas. Calling this never allocates frame lists/arrays (buffers only
+     * grow if the in-flight queue exceeds their capacity) and leaves the
+     * immutable [snapshot] API untouched for tests and ViewModel logic.
+     */
+    fun prepareDrawFrame(): PhysicsDrawFrame {
+        val frame = drawFrame
+        frame.counter = counter
+        frame.dragProgress = dragProgress
+        frame.target = target
+        frame.dividerSnap = dividerSnap.coerceIn(0f, 1f)
+        rope.fillSample(frame.rope, rope.interpolationAlpha)
+        val n = inFlight.size
+        frame.ensureInFlightCapacity(n)
+        frame.inFlightCount = n
+        for (i in 0 until n) {
+            val bead = inFlight[i]
+            frame.inFlightDirection[i] = bead.direction
+            frame.inFlightProgress[i] = bead.progress.coerceIn(0f, 1f)
+            frame.inFlightBeadNumber[i] = bead.beadNumber
+        }
+        writeDurakStates(frame.duraks)
+        return frame
+    }
 
     private fun clearMotion() {
         inFlight.clear()
@@ -417,6 +554,51 @@ class TesbihPhysicsEngine {
         lowerRecoilVelocity = 0f
         dividerSnap = 0f
         dividerSnapVelocity = 0f
+        rope.reset()
+    }
+
+    /**
+     * Maps an engine Y (bead-diameter units relative to the gap centre) to the
+     * normalised screen height fraction used by [RopeString].
+     */
+    private fun ropeYFractionForEngineYD(yD: Float): Float =
+        (gapCenterFraction + yD / viewportHeightD).coerceIn(0f, 1f)
+
+    /**
+     * Feeds the rope's local lateral bend from the active vertical gesture
+     * and/or the primary in-flight bead. The bend tracks the moving bead's
+     * height so the descending bead pulls the local curve along with it.
+     */
+    private fun updateRopeDrive() {
+        var targetD = 0f
+        var yD = 0f
+        if (isDragging && abs(dragProgress) > DRAG_EPSILON) {
+            val clamped = dragProgress.coerceIn(-1f, 1f)
+            targetD += clamped * RopeString.VERTICAL_BEND_D
+            yD = 0f
+        }
+        var primary: FlyingBead? = null
+        for (bead in inFlight) {
+            if (primary == null || bead.progress > primary.progress) primary = bead
+        }
+        val primaryBead = primary
+        if (primaryBead != null) {
+            val progress = primaryBead.progress.coerceIn(0f, 1f)
+            val direction = if (primaryBead.direction >= 0) 1f else -1f
+            targetD += direction * RopeString.VERTICAL_BEND_D * progress
+            yD = direction * (
+                DURAK_SLOT_UPPER_Y_D +
+                    (DURAK_SLOT_LOWER_Y_D - DURAK_SLOT_UPPER_Y_D) * progress
+                )
+        }
+        if (abs(targetD) > 1e-4f) {
+            rope.applyVerticalBend(
+                targetDeviationD = targetD.coerceIn(-MAX_BEND_DRIVE_D, MAX_BEND_DRIVE_D),
+                yFraction = ropeYFractionForEngineYD(yD),
+            )
+        } else {
+            rope.clearVerticalBend()
+        }
     }
 
     private fun isAtZeroBoundary(): Boolean = counter <= 0 && completedRounds <= 0
@@ -547,7 +729,8 @@ class TesbihPhysicsEngine {
                     val releaseDurakY = if (
                         bead.direction > 0 && shouldShowDurakAfter(bead.beadNumber)
                     ) {
-                        waitingDurakYD()
+                        fillProbes(probes)
+                        waitingDurakYD(probes)
                     } else {
                         Float.NaN
                     }
@@ -571,6 +754,23 @@ class TesbihPhysicsEngine {
     ) {
         val impact = impactSpeedNormalized(bead.speed)
         val amplitude = MIN_RECOIL_DP + (MAX_RECOIL_DP - MIN_RECOIL_DP) * impact
+        // Local lateral rope recoil: a small impulse on the 2-3 rope nodes at
+        // the landing height instead of a vertical bounce across the whole
+        // column. The legacy vertical recoil fields stay populated for
+        // compatibility/tests, but the canvas no longer shifts the fixed
+        // groups with them.
+        val landingYD = if (bead.direction > 0) {
+            DURAK_SLOT_LOWER_Y_D
+        } else {
+            DURAK_SLOT_UPPER_Y_D
+        }
+        val impulseSign = if ((bead.beadNumber and 1) == 0) 1f else -1f
+        val impulseMagnitude = LOCAL_RECOIL_MIN_IMPULSE_D_PER_SEC +
+            (LOCAL_RECOIL_MAX_IMPULSE_D_PER_SEC - LOCAL_RECOIL_MIN_IMPULSE_D_PER_SEC) * impact
+        rope.addLateralImpulse(
+            yFraction = ropeYFractionForEngineYD(landingYD),
+            impulseDPerSec = impulseSign * impulseMagnitude,
+        )
         if (bead.direction > 0) {
             lowerRecoilDp = amplitude
             lowerRecoilVelocity = 0f
@@ -790,12 +990,6 @@ class TesbihPhysicsEngine {
     // Independent durak (separator) layout, fall and bounce
     // ------------------------------------------------------------------
 
-    private data class MovingProbe(
-        val number: Int,
-        val direction: Int,
-        val progress: Float
-    )
-
     private data class DurakSeat(
         val yD: Float,
         val stack: DurakStack,
@@ -836,10 +1030,10 @@ class TesbihPhysicsEngine {
         }
     }
 
-    private fun buildProbes(): List<MovingProbe> {
-        val probes = ArrayList<MovingProbe>(inFlight.size + 1)
+    private fun fillProbes(out: ProbeBuffer) {
+        out.clear()
         for (b in inFlight) {
-            probes.add(MovingProbe(b.beadNumber, b.direction, b.progress.coerceIn(0f, 1f)))
+            out.add(b.beadNumber, b.direction, b.progress.coerceIn(0f, 1f))
         }
         val dragDir = when {
             dragProgress > DRAG_EPSILON -> 1
@@ -869,56 +1063,56 @@ class TesbihPhysicsEngine {
                 it.direction == dragDir && it.beadNumber == dragNumber
             }
             if (!dragIsInFlight) {
-                probes.add(MovingProbe(dragNumber, dragDir, abs(dragProgress).coerceIn(0f, 1f)))
+                out.add(dragNumber, dragDir, abs(dragProgress).coerceIn(0f, 1f))
             }
         }
-        return probes
-    }
-
-    private fun totalShiftD(probes: List<MovingProbe>): Float {
-        var shift = 0f
-        for (p in probes) shift += p.direction * p.progress
-        return shift.coerceIn(-MAX_TOTAL_SHIFT_D, MAX_TOTAL_SHIFT_D)
     }
 
     private fun leavingProgress(
-        probes: List<MovingProbe>,
+        probes: ProbeBuffer,
         numberA: Int,
         numberB: Int,
         leavingDirection: Int
     ): Float {
         var progress = 0f
-        for (p in probes) {
+        for (i in 0 until probes.count) {
             if (
-                p.direction == leavingDirection &&
-                (p.number == numberA || p.number == numberB) &&
-                p.progress > progress
+                probes.direction[i] == leavingDirection &&
+                (probes.number[i] == numberA || probes.number[i] == numberB) &&
+                probes.progress[i] > progress
             ) {
-                progress = p.progress
+                progress = probes.progress[i]
             }
         }
         return progress.coerceIn(0f, 1f)
     }
 
-    private fun nextLanding(probes: List<MovingProbe>, direction: Int): MovingProbe? {
-        var best: MovingProbe? = null
-        for (p in probes) {
-            if (p.direction == direction && (best?.progress ?: -1f) < p.progress) best = p
+    private fun nextLandingIndex(probes: ProbeBuffer, direction: Int): Int {
+        var best = -1
+        var bestProgress = -1f
+        for (i in 0 until probes.count) {
+            if (probes.direction[i] == direction && bestProgress < probes.progress[i]) {
+                best = i
+                bestProgress = probes.progress[i]
+            }
         }
         return best
     }
 
-    /** Upper-stack bead centre Y in bead-diameter units from the gap centre. */
+    /**
+     * Upper-stack bead centre Y in bead-diameter units from the gap centre.
+     * This is the raw fixed reference used by the stationary groups (no
+     * totalShift): seated / waiting separators stay glued to these beads.
+     */
     private fun computeUpperSlotYD(
         slot: Int,
-        probes: List<MovingProbe>,
-        totalShift: Float
+        probes: ProbeBuffer
     ): Float {
         var upperExtra = 0f
-        val incomingUpper = nextLanding(probes, -1)
-        if (incomingUpper != null) {
-            upperExtra += seamsExtraAfterD(incomingUpper.number) *
-                incomingUpper.progress.coerceIn(0f, 1f)
+        val incomingUpper = nextLandingIndex(probes, -1)
+        if (incomingUpper >= 0) {
+            upperExtra += seamsExtraAfterD(probes.number[incomingUpper]) *
+                probes.progress[incomingUpper].coerceIn(0f, 1f)
         }
         var y = 0f
         var i = 0
@@ -933,21 +1127,20 @@ class TesbihPhysicsEngine {
             }
             i++
         }
-        return y + totalShift
+        return y
     }
 
     /** Lower-stack bead centre Y in bead-diameter units from the gap centre. */
     private fun computeLowerSlotYD(
         slot: Int,
-        probes: List<MovingProbe>,
-        totalShift: Float
+        probes: ProbeBuffer
     ): Float {
         var lowerExtra = 0f
-        val incomingDown = nextLanding(probes, 1)
+        val incomingDown = nextLandingIndex(probes, 1)
         val slot0Number = lowerNumber(0)
-        if (incomingDown != null) {
+        if (incomingDown >= 0) {
             val seam0 = seamsExtraAfterD(slot0Number)
-            if (seam0 > 0f) lowerExtra += seam0 * incomingDown.progress.coerceIn(0f, 1f)
+            if (seam0 > 0f) lowerExtra += seam0 * probes.progress[incomingDown].coerceIn(0f, 1f)
         }
         var y = 0f
         var j = 0
@@ -963,7 +1156,7 @@ class TesbihPhysicsEngine {
             y = DURAK_SLOT_LOWER_Y_D + j + lowerExtra
             j++
         }
-        return y + totalShift
+        return y
     }
 
     private fun durakOffsetD(number: Int): Float =
@@ -979,75 +1172,79 @@ class TesbihPhysicsEngine {
         return Math.floorMod(counter - beadNumber, t)
     }
 
-    private fun lowestVisibleUpperSlot(probes: List<MovingProbe>): Int {
-        val hiddenUpper = HashSet<Int>()
-        for (p in probes) {
-            if (p.direction > 0) hiddenUpper.add(p.number)
-        }
+    private fun lowestVisibleUpperSlot(probes: ProbeBuffer): Int {
         val limit = (currentTarget() ?: 64).coerceAtMost(128)
         var k = 0
         while (k < limit) {
-            if (!hiddenUpper.contains(upperNumber(k))) return k
+            val candidate = upperNumber(k)
+            var hidden = false
+            for (i in 0 until probes.count) {
+                if (probes.direction[i] > 0 && probes.number[i] == candidate) {
+                    hidden = true
+                    break
+                }
+            }
+            if (!hidden) return k
             k++
         }
         return 0
     }
 
-    private fun waitingDurakYD(
-        probes: List<MovingProbe> = buildProbes(),
-        totalShift: Float = totalShiftD(probes)
-    ): Float {
+    private fun waitingDurakYD(probes: ProbeBuffer): Float {
         val slot = lowestVisibleUpperSlot(probes)
         val number = upperNumber(slot)
-        val centerY = computeUpperSlotYD(slot, probes, totalShift)
+        val centerY = computeUpperSlotYD(slot, probes)
         val halfHeight = if (isImameBead(number)) DURAK_IMAME_HALF_D else DURAK_BEAD_HALF_D
         return centerY + halfHeight + DURAK_CLEARANCE_D
     }
 
     private fun chooseSeat(
         beadNumber: Int,
-        probes: List<MovingProbe>,
-        totalShift: Float
+        probes: ProbeBuffer
     ): DurakSeat {
         val upSlot = choosingUpperSlot(beadNumber)
         val lowSlot = choosingLowerSlot(beadNumber)
         val offset = durakOffsetD(beadNumber)
         return if (lowSlot <= upSlot) {
-            val beadY = computeLowerSlotYD(lowSlot, probes, totalShift)
+            val beadY = computeLowerSlotYD(lowSlot, probes)
             DurakSeat(beadY - offset, DurakStack.LOWER, lowSlot)
         } else {
-            val beadY = computeUpperSlotYD(upSlot, probes, totalShift)
+            val beadY = computeUpperSlotYD(upSlot, probes)
             DurakSeat(beadY - offset, DurakStack.UPPER, upSlot)
         }
     }
 
     private fun lowerSeatFor(
         beadNumber: Int,
-        probes: List<MovingProbe>,
-        totalShift: Float
+        probes: ProbeBuffer
     ): DurakSeat {
         val lowSlot = choosingLowerSlot(beadNumber)
-        val beadY = computeLowerSlotYD(lowSlot, probes, totalShift)
+        val beadY = computeLowerSlotYD(lowSlot, probes)
         return DurakSeat(beadY - durakOffsetD(beadNumber), DurakStack.LOWER, lowSlot)
     }
 
     private fun lowerSeatYD(beadNumber: Int): Float {
-        val probes = buildProbes()
-        return lowerSeatFor(beadNumber, probes, totalShiftD(probes)).yD
+        fillProbes(probes)
+        return lowerSeatFor(beadNumber, probes).yD
     }
 
     private fun movingProbeDividerYD(
-        probe: MovingProbe,
-        probes: List<MovingProbe>,
-        totalShift: Float
+        probeIndex: Int,
+        probes: ProbeBuffer
     ): Float {
-        val base = if (probe.direction >= 0) {
-            computeUpperSlotYD(choosingUpperSlot(probe.number), probes, totalShift)
+        val number = probes.number[probeIndex]
+        val direction = probes.direction[probeIndex]
+        val progress = probes.progress[probeIndex]
+        val base = if (direction >= 0) {
+            computeUpperSlotYD(choosingUpperSlot(number), probes)
         } else {
-            computeLowerSlotYD(choosingLowerSlot(probe.number), probes, totalShift)
+            computeLowerSlotYD(choosingLowerSlot(number), probes)
         }
-        val beadY = base + probe.direction * probe.progress * GAP_TO_DIAMETER_RATIO
-        return beadY - durakOffsetD(probe.number)
+        // Same own-progress trajectory as a moving bead in the canvas:
+        // full travel is one bead diameter plus the open gap (2.4D), so a
+        // lifting separator never drifts with other in-flight beads.
+        val beadY = base + direction * progress * (1f + GAP_TO_DIAMETER_RATIO)
+        return beadY - durakOffsetD(number)
     }
 
     private fun updateDurakDrops(subDt: Float, events: MutableList<PhysicsEvent>) {
@@ -1093,21 +1290,26 @@ class TesbihPhysicsEngine {
         }
     }
 
-    private fun buildDurakStates(): List<DurakState> {
-        val t = currentTarget() ?: return emptyList()
-        val markers = ArrayList<DurakState>(3)
-        val probes = buildProbes()
-        val totalShift = totalShiftD(probes)
+    private fun writeDurakStates(out: DrawDurakBuffer) {
+        out.count = 0
+        val t = currentTarget() ?: return
+        fillProbes(probes)
         for (number in DURAK_MARKER_NUMBERS) {
             if (!shouldShowDurakAfter(number)) continue
             val hasVisual = TesbihRoundModel.shouldShowDividerAfter(t, number)
-            val probeUp = probes.firstOrNull { it.number == number && it.direction < 0 }
-            val probeDown = probes.firstOrNull { it.number == number && it.direction > 0 }
+            var probeUp = -1
+            var probeDown = -1
+            for (i in 0 until probes.count) {
+                if (probes.number[i] == number) {
+                    if (probes.direction[i] < 0) probeUp = i
+                    else if (probes.direction[i] > 0) probeDown = i
+                }
+            }
             val drop = durakDrops[number]
-            val state = when {
-                probeUp != null -> {
-                    val y = movingProbeDividerYD(probeUp, probes, totalShift)
-                    DurakState(
+            when {
+                probeUp >= 0 -> {
+                    val y = movingProbeDividerYD(probeUp, probes)
+                    out.add(
                         beadNumber = number,
                         phase = DurakPhase.LIFTING,
                         stack = DurakStack.FREE,
@@ -1120,10 +1322,10 @@ class TesbihPhysicsEngine {
                         hasVisual = hasVisual
                     )
                 }
-                probeDown != null -> {
+                probeDown >= 0 -> {
                     val slot = lowestVisibleUpperSlot(probes)
-                    val y = waitingDurakYD(probes, totalShift)
-                    DurakState(
+                    val y = waitingDurakYD(probes)
+                    out.add(
                         beadNumber = number,
                         phase = DurakPhase.WAITING_UPPER,
                         stack = DurakStack.UPPER,
@@ -1137,13 +1339,13 @@ class TesbihPhysicsEngine {
                     )
                 }
                 drop != null && !drop.settled -> {
-                    val seat = lowerSeatFor(number, probes, totalShift)
+                    val seat = lowerSeatFor(number, probes)
                     val fallProgress = if (drop.initialHeightD > 0f) {
                         (1f - drop.heightD / drop.initialHeightD).coerceIn(0f, 1f)
                     } else {
                         1f
                     }
-                    DurakState(
+                    out.add(
                         beadNumber = number,
                         phase = if (drop.landed) DurakPhase.BOUNCING else DurakPhase.FALLING,
                         stack = DurakStack.FREE,
@@ -1160,8 +1362,8 @@ class TesbihPhysicsEngine {
                     // A settled separator fell onto and stayed on the lower
                     // stack; keep it there even when the cyclic seam wraps past
                     // the strand midpoint while forward counting.
-                    val seat = lowerSeatFor(number, probes, totalShift)
-                    DurakState(
+                    val seat = lowerSeatFor(number, probes)
+                    out.add(
                         beadNumber = number,
                         phase = DurakPhase.SEATED,
                         stack = DurakStack.LOWER,
@@ -1175,8 +1377,8 @@ class TesbihPhysicsEngine {
                     )
                 }
                 else -> {
-                    val seat = chooseSeat(number, probes, totalShift)
-                    DurakState(
+                    val seat = chooseSeat(number, probes)
+                    out.add(
                         beadNumber = number,
                         phase = DurakPhase.SEATED,
                         stack = seat.stack,
@@ -1190,7 +1392,30 @@ class TesbihPhysicsEngine {
                     )
                 }
             }
-            markers.add(state)
+        }
+    }
+
+    private fun buildDurakStates(): List<DurakState> {
+        if (currentTarget() == null) return emptyList()
+        writeDurakStates(snapshotDurakBuffer)
+        val count = snapshotDurakBuffer.count
+        if (count == 0) return emptyList()
+        val markers = ArrayList<DurakState>(count)
+        for (i in 0 until count) {
+            markers.add(
+                DurakState(
+                    beadNumber = snapshotDurakBuffer.beadNumber[i],
+                    phase = snapshotDurakBuffer.phaseAt(i),
+                    stack = snapshotDurakBuffer.stackAt(i),
+                    recoilSlot = snapshotDurakBuffer.recoilSlot[i],
+                    yFromGapCenterD = snapshotDurakBuffer.yFromGapCenterD[i],
+                    fallProgress = snapshotDurakBuffer.fallProgress[i],
+                    velocityD = snapshotDurakBuffer.velocityD[i],
+                    bounceCount = snapshotDurakBuffer.bounceCount[i],
+                    landed = snapshotDurakBuffer.landed[i],
+                    hasVisual = snapshotDurakBuffer.hasVisual[i]
+                )
+            )
         }
         return markers
     }

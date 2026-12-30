@@ -355,6 +355,7 @@ private fun TesbihStrandPane(
         modifier = modifier.tesbihGestures(
             physicsEngine = viewModel.physicsEngine,
             gapPx = gapPx,
+            beadDiameterPx = beadDiameterPx,
             tapToAdvanceEnabled = tapToAdvanceEnabled,
             onUserInteraction = onInteraction,
             onBeadLaunched = viewModel::onBeadLaunched,
