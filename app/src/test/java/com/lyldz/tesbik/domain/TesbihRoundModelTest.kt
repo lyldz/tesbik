@@ -165,4 +165,37 @@ class TesbihRoundModelTest {
         assertEquals(0, free.filled)
         assertFalse(free.glowing)
     }
+
+    @Test
+    fun largeTargetCheckpointBlockCountNeverOverflows() {
+        val targets = listOf(
+            Int.MAX_VALUE,
+            Int.MAX_VALUE - 1,
+            2_147_483_616,
+            2_147_483_615,
+            2_147_483_614
+        )
+        for (target in targets) {
+            val expected = minOf(5, ((target.toLong() + 32L) / 33L).toInt())
+            assertEquals(
+                "blocks for target $target",
+                expected,
+                TesbihRoundModel.checkpoints(target, 0, 0).blocks
+            )
+        }
+    }
+
+    @Test
+    fun sanitizeCounterForTargetClampsToLegalModeRange() {
+        assertEquals(33, TesbihRoundModel.sanitizeCounterForTarget(99, 33))
+        assertEquals(99, TesbihRoundModel.sanitizeCounterForTarget(150, 99))
+        assertEquals(99, TesbihRoundModel.sanitizeCounterForTarget(100, 100))
+        assertEquals(99, TesbihRoundModel.sanitizeCounterForTarget(99, 100))
+        assertEquals(7, TesbihRoundModel.sanitizeCounterForTarget(20, 7))
+        assertEquals(0, TesbihRoundModel.sanitizeCounterForTarget(-5, 33))
+        assertEquals(
+            Int.MAX_VALUE,
+            TesbihRoundModel.sanitizeCounterForTarget(Int.MAX_VALUE, null)
+        )
+    }
 }

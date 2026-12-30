@@ -64,7 +64,14 @@ data class WearCounters(
     fun afterWearToggle(): WearCounters = this
 
     companion object {
-        fun incrementLifetimeTotal(current: Long, delta: Int): Long =
-            current.coerceAtLeast(0L) + delta.coerceAtLeast(0).toLong()
+        fun incrementLifetimeTotal(current: Long, delta: Int): Long {
+            val base = current.coerceAtLeast(0L)
+            val increment = delta.coerceAtLeast(0).toLong()
+            return if (base > Long.MAX_VALUE - increment) {
+                Long.MAX_VALUE
+            } else {
+                base + increment
+            }
+        }
     }
 }

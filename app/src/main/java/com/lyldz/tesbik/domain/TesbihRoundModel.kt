@@ -99,6 +99,25 @@ object TesbihRoundModel {
             (position == DIVIDER_AFTER_FIRST || position == DIVIDER_AFTER_SECOND)
 
     /**
+     * Largest legal counter value for a finite [target]. The 99/100 layouts
+     * count at most 99 beads (the imame at position 100 closes the round and
+     * resets the counter to 0); other finite targets stop at the target.
+     * Returns null for free mode (unbounded counter).
+     */
+    fun maxCounterForTarget(target: Int?): Int? = when {
+        target == null || target <= 0 -> null
+        hasImameSlot(target) -> MAX_BEADS
+        else -> target
+    }
+
+    /** Clamps a persisted/restored counter to the range legal for [target]. */
+    fun sanitizeCounterForTarget(counter: Int, target: Int?): Int {
+        val safe = counter.coerceAtLeast(0)
+        val max = maxCounterForTarget(target) ?: return safe
+        return safe.coerceAtMost(max)
+    }
+
+    /**
      * Bottom checkpoint state for the current round.
      *
      * - 1..32: 0 filled
@@ -119,8 +138,9 @@ object TesbihRoundModel {
         val safeCounter = counter.coerceAtLeast(0)
         val blocks = when (target) {
             IMAME_POSITION -> 3
-            else -> ((target + CHECKPOINT_INTERVAL - 1) / CHECKPOINT_INTERVAL)
-                .coerceIn(1, 5)
+            else -> (
+                (target.toLong() + CHECKPOINT_INTERVAL - 1) / CHECKPOINT_INTERVAL
+                ).toInt().coerceIn(1, 5)
         }
         val completed = completedRounds > 0 && safeCounter == 0
         val reachedTarget = safeCounter >= target

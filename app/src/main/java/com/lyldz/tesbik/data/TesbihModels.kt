@@ -26,6 +26,37 @@ data class ZikirItem(
     val isCustom: Boolean = false
 )
 
+/** Resolved result of a real series-mode change (mode or target differs). */
+data class SeriesModeTransition(val target: Int?)
+
+/**
+ * Resolves the physics target for [zikir] under [mode]. Presets map through
+ * their [SeriesMode]; custom zikirs can carry any positive target even though
+ * the generic series chips only expose 33/99/100/Serbest.
+ */
+fun resolveSeriesModeTarget(zikir: ZikirItem, mode: SeriesMode): Int? = when {
+    mode != SeriesMode.SERBEST -> mode.target
+    zikir.isCustom -> zikir.defaultTarget?.takeIf { it > 0 }
+    else -> null
+}
+
+/**
+ * Plans a series-mode switch. Returns null when the active mode and the
+ * resolved target already match, so tapping the already selected segment never
+ * resets the current round. Otherwise returns the resolved target for the new
+ * mode (preserving a custom zikir's default target in SERBEST mode).
+ */
+fun planSeriesModeTransition(
+    currentMode: SeriesMode,
+    currentTarget: Int?,
+    activeZikir: ZikirItem,
+    newMode: SeriesMode
+): SeriesModeTransition? {
+    val target = resolveSeriesModeTarget(activeZikir, newMode)
+    if (newMode == currentMode && target == currentTarget) return null
+    return SeriesModeTransition(target = target)
+}
+
 data class TesbihUiState(
     val activeZikir: ZikirItem,
     val zikirs: List<ZikirItem>,

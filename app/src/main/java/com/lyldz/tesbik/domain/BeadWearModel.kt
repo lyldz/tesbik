@@ -141,7 +141,10 @@ object BeadWearModel {
         if (lifetimeTotal <= 0L) return 0
         if (lifetimeTotal < firstMarkThreshold(materialSeed, beadId)) return 0
         var stage = 1
-        val upper = minOf(MAX_STAGE, (lifetimeTotal / STAGE_STEP).toInt() + 1)
+        val computedUpper = (lifetimeTotal / STAGE_STEP)
+            .coerceIn(0L, MAX_STAGE.toLong())
+            .toInt() + 1
+        val upper = minOf(MAX_STAGE, computedUpper)
         for (candidate in 2..upper) {
             if (lifetimeTotal >= stageThreshold(materialSeed, beadId, candidate)) {
                 stage = candidate

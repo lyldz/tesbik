@@ -13,7 +13,10 @@ import com.lyldz.tesbik.data.TesbihPresets
 import com.lyldz.tesbik.data.TesbihStoredState
 import com.lyldz.tesbik.data.TesbihUiState
 import com.lyldz.tesbik.data.ZikirItem
+import com.lyldz.tesbik.data.planSeriesModeTransition
+import com.lyldz.tesbik.data.resolveSeriesModeTarget
 import com.lyldz.tesbik.domain.LaunchMaterialQueue
+import com.lyldz.tesbik.domain.TesbihRoundModel
 import com.lyldz.tesbik.haptics.TesbihHapticsEngine
 import com.lyldz.tesbik.physics.PhysicsEvent
 import com.lyldz.tesbik.physics.PhysicsEventKind
@@ -122,10 +125,14 @@ class TesbihViewModel(application: Application) : AndroidViewModel(application) 
             }
         }
         pendingLaunchMaterials.clear()
+        val safeCounter = TesbihRoundModel.sanitizeCounterForTarget(
+            stored.counter.coerceAtLeast(0),
+            resolvedTarget
+        )
         val state = TesbihUiState(
             activeZikir = active,
             zikirs = allZikirs,
-            counter = stored.counter.coerceAtLeast(0),
+            counter = safeCounter,
             completedRounds = stored.completedRounds.coerceAtLeast(0),
             dailyTotal = dailyTotal,
             seriesMode = stored.seriesMode,
@@ -150,6 +157,7 @@ class TesbihViewModel(application: Application) : AndroidViewModel(application) 
 
     private fun persist() {
         if (!isLoaded) return
+        ensureCurrentDay()
         persistRequests.trySend(PersistRequest.Snapshot(_uiState.value, activeTarget))
     }
 
@@ -189,6 +197,14 @@ class TesbihViewModel(application: Application) : AndroidViewModel(application) 
                 }
                 if (current.hapticsEnabled) {
                     hapticsEngine.playDurakLanded(event.impactSpeedNormalized)
+                }
+                continue
+            }
+            if (event.kind == PhysicsEventKind.SNAPPED_BACK) {
+                // A rejected forward imame launch (99/100 mode) must not leave
+                // its material tag queued for the next counted bead.
+                if (event.isEliminatedForwardLaunch) {
+                    pendingLaunchMaterials.discardFirst()
                 }
                 continue
             }
@@ -349,9 +365,23 @@ class TesbihViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun setSeriesMode(mode: SeriesMode) {
-        _uiState.update { state -> state.copy(seriesMode = mode) }
-        activeTarget = mode.target
-        physicsEngine.setTarget(mode.target)
+        val current = _uiState.value
+        val transition = planSeriesModeTransition(
+            currentMode = current.seriesMode,
+            currentTarget = activeTarget,
+            activeZikir = current.activeZikir,
+            newMode = mode
+        ) ?: return
+        _uiState.update { state ->
+            state.copy(
+                seriesMode = mode,
+                counter = 0,
+                completedRounds = 0
+            )
+        }
+        activeTarget = transition.target
+        pendingLaunchMaterials.clear()
+        physicsEngine.configure(0, 0, transition.target)
         persist()
     }
 
@@ -425,10 +455,6 @@ class TesbihViewModel(application: Application) : AndroidViewModel(application) 
      * though the generic series chips only expose 33/99/100/Serbest.
      */
     private fun resolveTarget(zikir: ZikirItem, mode: SeriesMode): Int? {
-        return when {
-            mode != SeriesMode.SERBEST -> mode.target
-            zikir.isCustom -> zikir.defaultTarget?.takeIf { it > 0 }
-            else -> null
-        }
+        return resolveSeriesModeTarget(zikir, mode)
     }
 }
