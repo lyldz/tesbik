@@ -69,6 +69,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import com.lyldz.tesbik.data.BeadCut
 import com.lyldz.tesbik.data.BeadMaterial
+import com.lyldz.tesbik.data.HapticsLevel
 import com.lyldz.tesbik.data.SeriesMode
 import com.lyldz.tesbik.data.ZikirItem
 import com.lyldz.tesbik.data.parseCustomSeriesTarget
@@ -579,6 +580,8 @@ fun TesbihSettingsSheet(
     showArabic: Boolean,
     tapToAdvanceEnabled: Boolean,
     wearEnabled: Boolean,
+    soundEnabled: Boolean,
+    hapticsLevel: HapticsLevel,
     dailyTotal: Int,
     onSelectMaterial: (BeadMaterial) -> Unit,
     onSelectBeadCut: (BeadCut) -> Unit,
@@ -588,6 +591,8 @@ fun TesbihSettingsSheet(
     onSetShowArabic: (Boolean) -> Unit,
     onSetTapToAdvance: (Boolean) -> Unit,
     onSetWearEnabled: (Boolean) -> Unit,
+    onSetSoundEnabled: (Boolean) -> Unit,
+    onSetHapticsLevel: (HapticsLevel) -> Unit,
     onDismissRequest: () -> Unit,
 ) {
     val palette = TesbihTheme.palette
@@ -692,6 +697,16 @@ fun TesbihSettingsSheet(
             Spacer(Modifier.height(16.dp))
             SectionLabel("Tercihler")
             Spacer(Modifier.height(2.dp))
+            ToggleSettingRow(
+                label = "Tane Sesi",
+                description = "Tane çarpışma ve durak sesleri.",
+                checked = soundEnabled,
+                onToggle = { onSetSoundEnabled(!soundEnabled) },
+            )
+            HapticsLevelRow(
+                level = hapticsLevel,
+                onSelect = onSetHapticsLevel,
+            )
             ToggleSettingRow(
                 label = "Sol El Modu",
                 description = "Kontrol paneli ve tesbih şeridi yer değiştirir.",
@@ -1084,6 +1099,81 @@ private fun ToggleSettingRow(
                 uncheckedBorderColor = palette.outlineStrong,
             ),
         )
+    }
+}
+
+@Composable
+private fun HapticsLevelRow(
+    level: HapticsLevel,
+    onSelect: (HapticsLevel) -> Unit,
+) {
+    val palette = TesbihTheme.palette
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 6.dp, horizontal = 4.dp),
+    ) {
+        Text(
+            text = "Titreşim",
+            style = TextStyle(
+                fontSize = 17.sp,
+                lineHeight = 22.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = palette.textPrimary,
+            ),
+        )
+        Spacer(Modifier.height(2.dp))
+        Text(
+            text = "Her tanede kısa tık; dönümlerde belirgin çift vuruş.",
+            style = TextStyle(
+                fontSize = 15.sp,
+                lineHeight = 20.sp,
+                fontWeight = FontWeight.Medium,
+                color = palette.textSecondary,
+            ),
+        )
+        Spacer(Modifier.height(8.dp))
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .selectableGroup(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            for (option in HapticsLevel.values()) {
+                val selected = option == level
+                val shape = RoundedCornerShape(12.dp)
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(50.dp)
+                        .clip(shape)
+                        .background(if (selected) palette.accent else palette.surface)
+                        .border(
+                            width = 1.dp,
+                            color = if (selected) palette.accent else palette.outlineStrong,
+                            shape = shape,
+                        )
+                        .selectable(
+                            selected = selected,
+                            role = Role.RadioButton,
+                            onClick = { onSelect(option) },
+                        ),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = option.displayName,
+                        style = TextStyle(
+                            fontSize = 16.sp,
+                            lineHeight = 22.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = if (selected) palette.onAccent else palette.textPrimary,
+                        ),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+        }
     }
 }
 

@@ -31,6 +31,50 @@ enum class SeriesMode(val target: Int?, val label: String) {
     OZEL(null, "Özel")
 }
 
+/**
+ * Graduated tactile feedback preference. [STRONG] preserves the original bead
+ * click + milestone double-tap profile, [LIGHT] uses a softer single pulse,
+ * and [OFF] silences haptics (including cancelling pending vibrations).
+ */
+enum class HapticsLevel(val displayName: String) {
+    OFF("Kapalı"),
+    LIGHT("Hafif"),
+    STRONG("Belirgin");
+
+    val isEnabled: Boolean get() = this != OFF
+}
+
+val DEFAULT_HAPTICS_LEVEL = HapticsLevel.STRONG
+
+/** Only LIGHT or STRONG may be persisted as the last non-off level. */
+fun sanitizeLastNonOffHapticsLevel(level: HapticsLevel): HapticsLevel =
+    if (level == HapticsLevel.OFF) DEFAULT_HAPTICS_LEVEL else level
+
+/**
+ * Resolves the main-screen vibration icon tap: OFF restores the last non-off
+ * level, while any enabled level switches to OFF.
+ */
+fun toggleHapticsLevel(current: HapticsLevel, lastNonOff: HapticsLevel): HapticsLevel =
+    if (current == HapticsLevel.OFF) {
+        sanitizeLastNonOffHapticsLevel(lastNonOff)
+    } else {
+        HapticsLevel.OFF
+    }
+
+/**
+ * Keeps the last non-off level intact when OFF is selected and records the
+ * newly chosen enabled level otherwise.
+ */
+fun nextLastNonOffHapticsLevel(
+    selected: HapticsLevel,
+    previousLastNonOff: HapticsLevel
+): HapticsLevel =
+    if (selected == HapticsLevel.OFF) {
+        sanitizeLastNonOffHapticsLevel(previousLastNonOff)
+    } else {
+        selected
+    }
+
 const val CUSTOM_SERIES_TARGET_MIN = 1
 const val CUSTOM_SERIES_TARGET_MAX = 10_000
 
@@ -276,7 +320,8 @@ data class TesbihUiState(
     val material: BeadMaterial = BeadMaterial.KEHRIBAR,
     val beadCut: BeadCut = BeadCut.KURE,
     val soundEnabled: Boolean = true,
-    val hapticsEnabled: Boolean = true,
+    val hapticsLevel: HapticsLevel = DEFAULT_HAPTICS_LEVEL,
+    val lastNonOffHapticsLevel: HapticsLevel = DEFAULT_HAPTICS_LEVEL,
     val leftHandMode: Boolean = false,
     val showArabic: Boolean = true,
     val tapToAdvanceEnabled: Boolean = true,
@@ -285,4 +330,7 @@ data class TesbihUiState(
     val wearCounters: WearCounters = WearCounters(),
     val isLoaded: Boolean = false,
     val customSeriesTarget: Int? = null
-)
+) {
+    /** Derived convenience flag; the single source of truth is [hapticsLevel]. */
+    val hapticsEnabled: Boolean get() = hapticsLevel != HapticsLevel.OFF
+}

@@ -1,9 +1,14 @@
 package com.lyldz.tesbik.audio
 
+import android.content.BroadcastReceiver
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.media.AudioManager
 import android.media.AudioAttributes
 import android.media.SoundPool
 import android.os.SystemClock
+import androidx.core.content.ContextCompat
 import com.lyldz.tesbik.R
 import com.lyldz.tesbik.data.BeadMaterial
 import java.util.Collections
@@ -23,21 +28,49 @@ import java.util.Collections
  * Selection, shuffled no-repeat order, micro pitch and level variation live in
  * [BeadSampleSelector].
  *
+ * Silent/vibrate ringer modes suppress new playback and stop active streams.
+ * The ringer mode is cached from `AudioManager.ringerMode` on start and on
+ * foreground return, and kept current by one lifecycle-bound
+ * `RINGER_MODE_CHANGED_ACTION` receiver. The hot playback path only reads the
+ * cached mode and the caller's `soundEnabled` flag via [shouldPlaySound]; it
+ * never queries AudioManager or requests DND access.
+ *
  * Every public entry point is crash-protected: if the device refuses to create
  * a SoundPool (or no Context was supplied) the engine silently becomes a no-op.
  */
 class TesbihSoundEngine(context: Context? = null) {
 
     private val appContext: Context? = context?.applicationContext
+    private val audioManager: AudioManager? = try {
+        appContext?.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+    } catch (_: Throwable) {
+        null
+    }
     private val selector = BeadSampleSelector()
     private val playbackLock = Any()
 
     @Volatile
     private var released = false
 
+    @Volatile
+    private var cachedRingerMode: Int = AudioManager.RINGER_MODE_NORMAL
+
+    @Volatile
+    private var ringerReceiverRegistered = false
+
     private val loadedIds: MutableSet<Int> = Collections.synchronizedSet(HashSet())
     private var activeDurakStreamId: Int = 0
     private var lastDurakStartMs: Long = 0L
+
+    private val ringerModeReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (released) return
+            if (intent?.action != AudioManager.RINGER_MODE_CHANGED_ACTION) return
+            val modeFromIntent = intent.getIntExtra(AudioManager.EXTRA_RINGER_MODE, -1)
+            val mode = if (modeFromIntent >= 0) modeFromIntent else readRingerMode()
+            updateRingerMode(mode)
+        }
+    }
 
     private val soundPool: SoundPool?
     private val materialSampleIds: Map<BeadMaterial, IntArray>
@@ -87,6 +120,30 @@ class TesbihSoundEngine(context: Context? = null) {
         soundPool = created
         materialSampleIds = materialIds
         durakSampleIds = durakIds
+        if (appContext != null) {
+            cachedRingerMode = readRingerMode()
+        }
+    }
+
+    /**
+     * Refreshes the cached ringer mode and registers the single ringer-mode
+     * receiver. Call from the host lifecycle's foreground start.
+     */
+    fun onForeground() {
+        if (released) return
+        refreshRingerMode()
+        registerRingerReceiver()
+    }
+
+    /** Unregisters the ringer receiver when the host leaves the foreground. */
+    fun onBackground() {
+        unregisterRingerReceiver()
+    }
+
+    /** Reads AudioManager.ringerMode once and updates the cached mode. */
+    fun refreshRingerMode() {
+        if (released) return
+        updateRingerMode(readRingerMode())
     }
 
     /**
@@ -97,10 +154,12 @@ class TesbihSoundEngine(context: Context? = null) {
         material: BeadMaterial,
         impactSpeedNormalized: Float,
         isMilestone: Boolean = false,
-        isRoundComplete: Boolean = false
+        isRoundComplete: Boolean = false,
+        soundEnabled: Boolean = true
     ) {
         if (released) return
         val pool = soundPool ?: return
+        if (!allowPlayback(soundEnabled)) return
         val impact = if (impactSpeedNormalized.isFinite()) {
             impactSpeedNormalized.coerceIn(0f, 1f)
         } else {
@@ -121,10 +180,23 @@ class TesbihSoundEngine(context: Context? = null) {
             selection = selector.selectBead(material, impact, sampleIds.size)
             priority = PRIORITY_BEAD
         }
-        val sampleId = firstLoadedSampleId(sampleIds, selection.clipIndex) ?: return
+        // Acoustic trims apply only to the #17 fallback bead clips; durak clips,
+        // the 43 raw recordings and the selector's +/-2% drift stay untouched.
+        val effectiveSelection = if (isDurak) {
+            selection
+        } else {
+            BeadAcousticProfiles.applyToSelection(selection, material)
+        }
+        val sampleId = firstLoadedSampleId(sampleIds, effectiveSelection.clipIndex) ?: return
         try {
             synchronized(playbackLock) {
                 if (released) return
+                if (!shouldPlaySound(soundEnabled, cachedRingerMode)) {
+                    if (isSilencingRingerMode(cachedRingerMode)) {
+                        stopActiveStreamsLocked(pool)
+                    }
+                    return
+                }
                 if (isDurak) {
                     if (activeDurakStreamId != 0) {
                         try {
@@ -137,11 +209,11 @@ class TesbihSoundEngine(context: Context? = null) {
                 }
                 val streamId = pool.play(
                     sampleId,
-                    selection.volume,
-                    selection.volume,
+                    effectiveSelection.volume,
+                    effectiveSelection.volume,
                     priority,
                     0,
-                    selection.playbackRate
+                    effectiveSelection.playbackRate
                 )
                 if (isDurak && streamId != 0) {
                     activeDurakStreamId = streamId
@@ -160,9 +232,13 @@ class TesbihSoundEngine(context: Context? = null) {
      * preceding durak/bead stream is left to ring out uncut instead of being
      * stopped abruptly.
      */
-    fun playDurakLanded(impactSpeedNormalized: Float) {
+    fun playDurakLanded(
+        impactSpeedNormalized: Float,
+        soundEnabled: Boolean = true
+    ) {
         if (released) return
         val pool = soundPool ?: return
+        if (!allowPlayback(soundEnabled)) return
         val sampleIds = durakSampleIds
         if (sampleIds.isEmpty()) return
         val impact = if (impactSpeedNormalized.isFinite()) {
@@ -173,6 +249,12 @@ class TesbihSoundEngine(context: Context? = null) {
         try {
             synchronized(playbackLock) {
                 if (released) return
+                if (!shouldPlaySound(soundEnabled, cachedRingerMode)) {
+                    if (isSilencingRingerMode(cachedRingerMode)) {
+                        stopActiveStreamsLocked(pool)
+                    }
+                    return
+                }
                 val now = SystemClock.elapsedRealtime()
                 if (
                     lastDurakStartMs != 0L &&
@@ -202,6 +284,7 @@ class TesbihSoundEngine(context: Context? = null) {
 
     /** Stops playback and releases the native SoundPool. Safe to call twice. */
     fun release() {
+        unregisterRingerReceiver()
         val pool: SoundPool?
         synchronized(playbackLock) {
             if (released) return
@@ -216,6 +299,83 @@ class TesbihSoundEngine(context: Context? = null) {
             // Ignore shutdown errors.
         }
         loadedIds.clear()
+    }
+
+    private fun readRingerMode(): Int = try {
+        audioManager?.ringerMode ?: AudioManager.RINGER_MODE_NORMAL
+    } catch (_: Throwable) {
+        AudioManager.RINGER_MODE_NORMAL
+    }
+
+    private fun updateRingerMode(mode: Int) {
+        val previous = cachedRingerMode
+        cachedRingerMode = mode
+        if (isSilencingRingerMode(mode) || isSilencingRingerMode(previous)) {
+            // Stop active streams whenever the device is (or was) silent or
+            // vibrating; entering normal mode never resumes stale streams.
+            stopActiveStreams()
+        }
+    }
+
+    private fun registerRingerReceiver() {
+        if (ringerReceiverRegistered) return
+        val context = appContext ?: return
+        try {
+            val filter = IntentFilter(AudioManager.RINGER_MODE_CHANGED_ACTION)
+            ContextCompat.registerReceiver(
+                context,
+                ringerModeReceiver,
+                filter,
+                ContextCompat.RECEIVER_NOT_EXPORTED
+            )
+            ringerReceiverRegistered = true
+        } catch (_: Throwable) {
+            ringerReceiverRegistered = false
+        }
+    }
+
+    private fun unregisterRingerReceiver() {
+        if (!ringerReceiverRegistered) return
+        ringerReceiverRegistered = false
+        try {
+            appContext?.unregisterReceiver(ringerModeReceiver)
+        } catch (_: Throwable) {
+            // Already unregistered or context is gone: never crash teardown.
+        }
+    }
+
+    /**
+     * Hot-path gate: only the cached ringer mode and soundEnabled are read.
+     * Silent/vibrate modes also stop any currently ringing stream.
+     */
+    private fun allowPlayback(soundEnabled: Boolean): Boolean {
+        val mode = cachedRingerMode
+        if (shouldPlaySound(soundEnabled, mode)) return true
+        if (isSilencingRingerMode(mode)) stopActiveStreams()
+        return false
+    }
+
+    private fun stopActiveStreams() {
+        if (released) return
+        val pool = soundPool ?: return
+        try {
+            synchronized(playbackLock) {
+                if (released) return
+                stopActiveStreamsLocked(pool)
+            }
+        } catch (_: Throwable) {
+            // Ignore stop failures.
+        }
+    }
+
+    private fun stopActiveStreamsLocked(pool: SoundPool) {
+        try {
+            pool.autoPause()
+        } catch (_: Throwable) {
+            // Ignore pause failures.
+        }
+        activeDurakStreamId = 0
+        lastDurakStartMs = 0L
     }
 
     private fun firstLoadedSampleId(sampleIds: IntArray, preferredIndex: Int): Int? {
@@ -275,3 +435,18 @@ class TesbihSoundEngine(context: Context? = null) {
         const val DURAK_LANDED_MIN_GAP_MS = 70L
     }
 }
+
+/**
+ * Pure playback gate. New sounds are allowed only when the user enabled sound
+ * and the ringer is not silent or vibrate-only. Unknown ringer values do not
+ * block audio, matching the previous always-play behavior on non-standard ROMs.
+ */
+fun shouldPlaySound(soundEnabled: Boolean, ringerMode: Int): Boolean =
+    soundEnabled &&
+        ringerMode != AudioManager.RINGER_MODE_SILENT &&
+        ringerMode != AudioManager.RINGER_MODE_VIBRATE
+
+/** True when the ringer mode must cut off new and currently ringing audio. */
+fun isSilencingRingerMode(ringerMode: Int): Boolean =
+    ringerMode == AudioManager.RINGER_MODE_SILENT ||
+        ringerMode == AudioManager.RINGER_MODE_VIBRATE
