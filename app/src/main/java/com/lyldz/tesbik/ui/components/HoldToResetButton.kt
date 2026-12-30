@@ -8,6 +8,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.waitForUpOrCancellation
@@ -31,16 +32,21 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.onLongClick
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
@@ -48,53 +54,74 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.lyldz.tesbik.data.HapticsLevel
 import com.lyldz.tesbik.ui.theme.LocalTesbihPalette
 import com.lyldz.tesbik.ui.theme.rememberReducedMotion
 
 /**
- * Hold-to-reset control. A 1 second press fills a circular ring around the
- * reset glyph; releasing early drains it back (<= 140 ms) without resetting.
- * The daily total is never touched by this action.
+ * Reset control with an optional protection layer.
  *
- * TalkBack users get an explicit semantic click action so the hold gesture is
- * not an accessibility trap.
+ * Protection enabled (default): a 1 second physical hold fills the ring;
+ * releasing early drains it back (<= 140 ms) without resetting. Completing the
+ * hold, TalkBack activation/long-click or keyboard activation all open the
+ * confirmation dialog instead of resetting directly. The primary accessibility
+ * action is "Sıfırlama onayını aç" and the long-click semantic action cannot
+ * bypass confirmation.
+ *
+ * Protection disabled: touch release, keyboard activation and semantic
+ * click/long-click each run the reset command exactly once.
+ *
+ * No vibration is emitted here. The host plays the reset haptic only after the
+ * reset actually happens and only through the HapticsLevel gate.
  */
 @Composable
 fun HoldToResetButton(
     onReset: () -> Unit,
+    onRequestResetConfirmation: () -> Unit,
     modifier: Modifier = Modifier,
+    resetProtectionEnabled: Boolean = true,
     holdDurationMillis: Int = 1000,
-    hapticsLevel: HapticsLevel = HapticsLevel.STRONG,
     onUserInteraction: () -> Unit = {},
 ) {
     val palette = LocalTesbihPalette.current
     val reducedMotion = rememberReducedMotion()
-    val haptic = LocalHapticFeedback.current
     val currentOnReset by rememberUpdatedState(onReset)
-    val currentHapticsLevel by rememberUpdatedState(hapticsLevel)
+    val currentOnConfirm by rememberUpdatedState(onRequestResetConfirmation)
+    val currentProtection by rememberUpdatedState(resetProtectionEnabled)
     val currentOnInteraction by rememberUpdatedState(onUserInteraction)
 
+    val primaryActionLabel = resetPrimaryActionLabel(resetProtectionEnabled)
+
     var pressed by remember { mutableStateOf(false) }
+    var focused by remember { mutableStateOf(false) }
     var completed by remember { mutableStateOf(false) }
     val progress = remember { Animatable(0f) }
 
+    val dispatchTrigger: (ResetTrigger) -> Unit = { trigger ->
+        currentOnInteraction()
+        when (decideResetAction(currentProtection, trigger)) {
+            ResetDisposition.RESET_NOW -> currentOnReset()
+            ResetDisposition.REQUEST_CONFIRMATION -> currentOnConfirm()
+        }
+    }
+
     // Keep the ring as functional progress feedback; when the system animation
-    // scale is 0 the drain-back collapses to an instant snap.
+    // scale is 0 the drain-back collapses to an instant snap. Protection off
+    // never auto-completes the hold: release runs the tap reset exactly once.
     LaunchedEffect(pressed) {
         if (pressed) {
             completed = false
-            progress.snapTo(0f)
-            progress.animateTo(
-                targetValue = 1f,
-                animationSpec = tween(durationMillis = holdDurationMillis, easing = LinearEasing),
-            )
-            if (progress.value >= 1f && !completed) {
-                completed = true
-                if (currentHapticsLevel != HapticsLevel.OFF) {
-                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+            if (currentProtection) {
+                progress.snapTo(0f)
+                progress.animateTo(
+                    targetValue = 1f,
+                    animationSpec = tween(durationMillis = holdDurationMillis, easing = LinearEasing),
+                )
+                if (progress.value >= 1f && !completed) {
+                    completed = true
+                    dispatchTrigger(ResetTrigger.LONG_PRESS_COMPLETE)
+                    progress.snapTo(0f)
                 }
-                currentOnReset()
+            } else {
                 progress.snapTo(0f)
             }
         } else {
@@ -131,16 +158,39 @@ fun HoldToResetButton(
             .clip(shape)
             .background(palette.surface.copy(alpha = 0.78f))
             .border(
-                width = 1.dp,
-                color = if (pressed) palette.outline.copy(alpha = 0.95f)
-                else palette.outline.copy(alpha = 0.65f),
+                width = if (focused) 2.dp else 1.dp,
+                color = when {
+                    focused -> palette.accent
+                    pressed -> palette.outline.copy(alpha = 0.95f)
+                    else -> palette.outline.copy(alpha = 0.65f)
+                },
                 shape = shape,
             )
+            .onFocusChanged { focused = it.isFocused }
+            .focusable()
+            .onKeyEvent { event ->
+                if (event.key == Key.Enter || event.key == Key.Spacebar || event.key == Key.DirectionCenter) {
+                    if (event.type == KeyEventType.KeyUp) {
+                        dispatchTrigger(ResetTrigger.KEYBOARD)
+                    }
+                    true
+                } else {
+                    false
+                }
+            }
             .semantics {
                 role = Role.Button
-                stateDescription = if (pressed) "Basılı tutuluyor" else "Sıfırlamak için bir saniye basılı tutun"
-                onClick(label = "Sıfırla") {
-                    currentOnReset()
+                stateDescription = when {
+                    pressed -> "Basılı tutuluyor"
+                    currentProtection -> "Sıfırlamak için bir saniye basılı tutun"
+                    else -> "Sıfırlamak için dokunun"
+                }
+                onClick(label = primaryActionLabel) {
+                    dispatchTrigger(ResetTrigger.SEMANTIC_CLICK)
+                    true
+                }
+                onLongClick(label = primaryActionLabel) {
+                    dispatchTrigger(ResetTrigger.SEMANTIC_LONG_CLICK)
                     true
                 }
             }
@@ -152,6 +202,9 @@ fun HoldToResetButton(
                     val up = waitForUpOrCancellation()
                     if (up != null) up.consume()
                     pressed = false
+                    if (up != null && !currentProtection) {
+                        dispatchTrigger(ResetTrigger.TAP)
+                    }
                 }
             }
             .padding(horizontal = 10.dp),

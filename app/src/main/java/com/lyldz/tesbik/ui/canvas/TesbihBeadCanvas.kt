@@ -450,6 +450,7 @@ private fun buildStrandBackdrop(
     lightSign: Float,
 ): StrandBackdrop {
     val lightFromRight = lightSign >= 0f
+    val oled = palette.oledBlack
     val glow = palette.atmosphereGlow
     // Dramatic key light biased to the upper-right (mirrored for left-hand).
     val spotCenter = Offset(
@@ -459,25 +460,39 @@ private fun buildStrandBackdrop(
     val spotRadius = max(h * 0.64f, w * 1.24f)
     val warmLight = lerp(palette.beadLight, glow, 0.58f)
     val warmAccent = lerp(palette.accent, glow, 0.50f)
-    val spotlight = Brush.radialGradient(
-        0.00f to warmLight.copy(alpha = 0.27f),
-        0.22f to warmAccent.copy(alpha = 0.14f),
-        0.50f to palette.threadBase.copy(alpha = 0.038f),
-        1.00f to Color.Transparent,
-        center = spotCenter,
-        radius = spotRadius,
-    )
+    // Pure OLED black keeps only the 3D bead/thread/durak lighting: broad
+    // spotlight, material wash and side vignette all drop to alpha 0.
+    val spotlight = if (oled) {
+        Brush.radialGradient(
+            0.00f to warmLight.copy(alpha = 0f),
+            0.22f to warmAccent.copy(alpha = 0f),
+            0.50f to palette.threadBase.copy(alpha = 0f),
+            1.00f to Color.Transparent,
+            center = spotCenter,
+            radius = spotRadius,
+        )
+    } else {
+        Brush.radialGradient(
+            0.00f to warmLight.copy(alpha = 0.27f),
+            0.22f to warmAccent.copy(alpha = 0.14f),
+            0.50f to palette.threadBase.copy(alpha = 0.038f),
+            1.00f to Color.Transparent,
+            center = spotCenter,
+            radius = spotRadius,
+        )
+    }
+    val lightWashAlpha = if (oled) 0f else 1f
     val lightWash = Brush.horizontalGradient(
         *(if (lightFromRight) arrayOf(
             0.00f to Color.Transparent,
             0.42f to Color.Transparent,
-            0.66f to glow.copy(alpha = 0.065f),
-            0.86f to glow.copy(alpha = 0.16f),
-            1.00f to glow.copy(alpha = 0.25f),
+            0.66f to glow.copy(alpha = 0.065f * lightWashAlpha),
+            0.86f to glow.copy(alpha = 0.16f * lightWashAlpha),
+            1.00f to glow.copy(alpha = 0.25f * lightWashAlpha),
         ) else arrayOf(
-            0.00f to glow.copy(alpha = 0.25f),
-            0.14f to glow.copy(alpha = 0.16f),
-            0.34f to glow.copy(alpha = 0.065f),
+            0.00f to glow.copy(alpha = 0.25f * lightWashAlpha),
+            0.14f to glow.copy(alpha = 0.16f * lightWashAlpha),
+            0.34f to glow.copy(alpha = 0.065f * lightWashAlpha),
             0.58f to Color.Transparent,
             1.00f to Color.Transparent,
         )),
@@ -485,19 +500,20 @@ private fun buildStrandBackdrop(
         endX = w,
     )
     val shadow = palette.atmosphereShadow
+    val sideVignetteAlpha = if (oled) 0f else 1f
     val sideVignette = Brush.horizontalGradient(
         *(if (lightFromRight) arrayOf(
-            0.00f to shadow.copy(alpha = 0.46f),
-            0.16f to shadow.copy(alpha = 0.22f),
-            0.36f to shadow.copy(alpha = 0.05f),
+            0.00f to shadow.copy(alpha = 0.46f * sideVignetteAlpha),
+            0.16f to shadow.copy(alpha = 0.22f * sideVignetteAlpha),
+            0.36f to shadow.copy(alpha = 0.05f * sideVignetteAlpha),
             0.54f to Color.Transparent,
             1.00f to Color.Transparent,
         ) else arrayOf(
             0.00f to Color.Transparent,
             0.46f to Color.Transparent,
-            0.64f to shadow.copy(alpha = 0.05f),
-            0.84f to shadow.copy(alpha = 0.22f),
-            1.00f to shadow.copy(alpha = 0.46f),
+            0.64f to shadow.copy(alpha = 0.05f * sideVignetteAlpha),
+            0.84f to shadow.copy(alpha = 0.22f * sideVignetteAlpha),
+            1.00f to shadow.copy(alpha = 0.46f * sideVignetteAlpha),
         )),
         startX = 0f,
         endX = w,
@@ -519,8 +535,8 @@ private fun buildStrandBackdrop(
         h * GAP_CENTER_FRACTION + r * 0.08f,
     )
     val gapGlowBrush = Brush.radialGradient(
-        0.00f to palette.beadLight.copy(alpha = 0.13f),
-        0.44f to palette.threadBase.copy(alpha = 0.055f),
+        0.00f to palette.beadLight.copy(alpha = if (oled) 0f else 0.13f),
+        0.44f to palette.threadBase.copy(alpha = if (oled) 0f else 0.055f),
         1.00f to Color.Transparent,
         center = gapGlowCenter,
         radius = gapGlowRadius,
@@ -541,7 +557,7 @@ private fun buildStrandBackdrop(
         gapGlowCenter = gapGlowCenter,
         gapGlowRadius = gapGlowRadius,
         grainPoints = grainPoints,
-        grainColor = Color(0xFFFFF4E0).copy(alpha = 0.036f),
+        grainColor = Color(0xFFFFF4E0).copy(alpha = if (oled) 0f else 0.036f),
         grainStrokeWidth = max(1.1f, d * 0.006f),
     )
 }
