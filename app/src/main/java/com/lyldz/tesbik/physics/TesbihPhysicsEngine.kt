@@ -15,7 +15,10 @@ data class PhysicsEvent(
     val isRoundComplete: Boolean, // target tamamlandi (sifirlanip yeni tura gecildi)
     val impactSpeedNormalized: Float, // 0f..1f
     val newCounter: Int,
-    val newCompletedRounds: Int
+    val newCompletedRounds: Int,
+    // True when a forward launch (the 99/100 mode imame) was rejected out of
+    // sequence with SNAPPED_BACK; the ViewModel must drop its material tag.
+    val isEliminatedForwardLaunch: Boolean = false
 )
 
 data class InFlightBead(
@@ -580,7 +583,7 @@ class TesbihPhysicsEngine {
         if (bead.direction > 0) {
             val currentTarget = target
             if (currentTarget == null) {
-                counter += 1
+                if (counter < Int.MAX_VALUE) counter += 1
                 events.add(
                     PhysicsEvent(
                         kind = PhysicsEventKind.COUNT_CHANGED,
@@ -593,33 +596,19 @@ class TesbihPhysicsEngine {
                     )
                 )
             } else if (TesbihRoundModel.isImamePosition(currentTarget, bead.beadNumber)) {
-                if (TesbihRoundModel.isImameCounted(currentTarget)) {
-                    // 100 mode: position 100 is the counted imame.
+                if (counter >= TesbihRoundModel.MAX_BEADS) {
+                    // 100 mode counts the imame at position 100; 99 mode treats
+                    // it as a non-counted separator (delta = 0). Both close the
+                    // round only after the 99 counted beads are on the strand,
+                    // so an overlapping undo cannot complete the round early.
+                    val counted = TesbihRoundModel.isImameCounted(currentTarget)
                     counter = 0
                     completedRounds += 1
                     landedOnDivider = true
                     events.add(
                         PhysicsEvent(
                             kind = PhysicsEventKind.COUNT_CHANGED,
-                            delta = 1,
-                            isMilestone = true,
-                            isRoundComplete = true,
-                            impactSpeedNormalized = impact,
-                            newCounter = counter,
-                            newCompletedRounds = completedRounds
-                        )
-                    )
-                } else if (counter >= TesbihRoundModel.MAX_BEADS) {
-                    // 99 mode: the big imame is a non-counted separator. Passing
-                    // it starts a new round without incrementing the counter,
-                    // daily total or lifetime wear (delta = 0).
-                    counter = 0
-                    completedRounds += 1
-                    landedOnDivider = true
-                    events.add(
-                        PhysicsEvent(
-                            kind = PhysicsEventKind.COUNT_CHANGED,
-                            delta = 0,
+                            delta = if (counted) 1 else 0,
                             isMilestone = true,
                             isRoundComplete = true,
                             impactSpeedNormalized = impact,
@@ -628,7 +617,9 @@ class TesbihPhysicsEngine {
                         )
                     )
                 } else {
-                    // Defensive: imame landed out of sequence; keep state stable.
+                    // Defensive: imame landed out of sequence (e.g. a concurrent
+                    // undo lowered the counter while it was flying); keep state
+                    // stable and let the ViewModel discard the forward launch tag.
                     events.add(
                         PhysicsEvent(
                             kind = PhysicsEventKind.SNAPPED_BACK,
@@ -637,7 +628,8 @@ class TesbihPhysicsEngine {
                             isRoundComplete = false,
                             impactSpeedNormalized = impact,
                             newCounter = counter,
-                            newCompletedRounds = completedRounds
+                            newCompletedRounds = completedRounds,
+                            isEliminatedForwardLaunch = true
                         )
                     )
                 }
@@ -678,7 +670,28 @@ class TesbihPhysicsEngine {
             }
         } else {
             val currentTarget = target
-            if (counter > 0) {
+            if (
+                counter == 1 && completedRounds > 0 &&
+                currentTarget != null && !TesbihRoundModel.hasImameSlot(currentTarget)
+            ) {
+                // Plain-target modes (33/custom) keep the stopped state at
+                // target/target; undoing the bead that opened a new round must
+                // restore that previous stopped state instead of counter 0.
+                completedRounds -= 1
+                counter = currentTarget
+                landedOnDivider = counter % DURAK_INTERVAL == 0
+                events.add(
+                    PhysicsEvent(
+                        kind = PhysicsEventKind.COUNT_CHANGED,
+                        delta = -1,
+                        isMilestone = false,
+                        isRoundComplete = false,
+                        impactSpeedNormalized = impact,
+                        newCounter = counter,
+                        newCompletedRounds = completedRounds
+                    )
+                )
+            } else if (counter > 0) {
                 counter -= 1
                 // Upward drags/flicks settle at the same 33/66/99/100 dividers.
                 landedOnDivider = currentTarget != null &&
@@ -1144,34 +1157,22 @@ class TesbihPhysicsEngine {
                     )
                 }
                 drop != null && drop.settled -> {
-                    val seat = chooseSeat(number, probes, totalShift)
-                    if (seat.stack == DurakStack.LOWER) {
-                        DurakState(
-                            beadNumber = number,
-                            phase = DurakPhase.SEATED,
-                            stack = DurakStack.LOWER,
-                            recoilSlot = seat.slot,
-                            yFromGapCenterD = seat.yD,
-                            fallProgress = 1f,
-                            velocityD = 0f,
-                            bounceCount = drop.bounceCount,
-                            landed = true,
-                            hasVisual = hasVisual
-                        )
-                    } else {
-                        DurakState(
-                            beadNumber = number,
-                            phase = DurakPhase.SEATED,
-                            stack = DurakStack.UPPER,
-                            recoilSlot = seat.slot,
-                            yFromGapCenterD = seat.yD,
-                            fallProgress = 1f,
-                            velocityD = 0f,
-                            bounceCount = 0,
-                            landed = false,
-                            hasVisual = hasVisual
-                        )
-                    }
+                    // A settled separator fell onto and stayed on the lower
+                    // stack; keep it there even when the cyclic seam wraps past
+                    // the strand midpoint while forward counting.
+                    val seat = lowerSeatFor(number, probes, totalShift)
+                    DurakState(
+                        beadNumber = number,
+                        phase = DurakPhase.SEATED,
+                        stack = DurakStack.LOWER,
+                        recoilSlot = seat.slot,
+                        yFromGapCenterD = seat.yD,
+                        fallProgress = 1f,
+                        velocityD = 0f,
+                        bounceCount = drop.bounceCount,
+                        landed = true,
+                        hasVisual = hasVisual
+                    )
                 }
                 else -> {
                     val seat = chooseSeat(number, probes, totalShift)

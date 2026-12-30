@@ -14,6 +14,7 @@ import com.lyldz.tesbik.data.TesbihStoredState
 import com.lyldz.tesbik.data.TesbihUiState
 import com.lyldz.tesbik.data.ZikirItem
 import com.lyldz.tesbik.domain.LaunchMaterialQueue
+import com.lyldz.tesbik.domain.TesbihRoundModel
 import com.lyldz.tesbik.haptics.TesbihHapticsEngine
 import com.lyldz.tesbik.physics.PhysicsEvent
 import com.lyldz.tesbik.physics.PhysicsEventKind
@@ -122,10 +123,14 @@ class TesbihViewModel(application: Application) : AndroidViewModel(application) 
             }
         }
         pendingLaunchMaterials.clear()
+        val safeCounter = TesbihRoundModel.sanitizeCounterForTarget(
+            stored.counter.coerceAtLeast(0),
+            resolvedTarget
+        )
         val state = TesbihUiState(
             activeZikir = active,
             zikirs = allZikirs,
-            counter = stored.counter.coerceAtLeast(0),
+            counter = safeCounter,
             completedRounds = stored.completedRounds.coerceAtLeast(0),
             dailyTotal = dailyTotal,
             seriesMode = stored.seriesMode,
@@ -150,6 +155,7 @@ class TesbihViewModel(application: Application) : AndroidViewModel(application) 
 
     private fun persist() {
         if (!isLoaded) return
+        ensureCurrentDay()
         persistRequests.trySend(PersistRequest.Snapshot(_uiState.value, activeTarget))
     }
 
@@ -189,6 +195,14 @@ class TesbihViewModel(application: Application) : AndroidViewModel(application) 
                 }
                 if (current.hapticsEnabled) {
                     hapticsEngine.playDurakLanded(event.impactSpeedNormalized)
+                }
+                continue
+            }
+            if (event.kind == PhysicsEventKind.SNAPPED_BACK) {
+                // A rejected forward imame launch (99/100 mode) must not leave
+                // its material tag queued for the next counted bead.
+                if (event.isEliminatedForwardLaunch) {
+                    pendingLaunchMaterials.discardFirst()
                 }
                 continue
             }
@@ -349,9 +363,16 @@ class TesbihViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun setSeriesMode(mode: SeriesMode) {
-        _uiState.update { state -> state.copy(seriesMode = mode) }
+        _uiState.update { state ->
+            state.copy(
+                seriesMode = mode,
+                counter = 0,
+                completedRounds = 0
+            )
+        }
         activeTarget = mode.target
-        physicsEngine.setTarget(mode.target)
+        pendingLaunchMaterials.clear()
+        physicsEngine.configure(0, 0, mode.target)
         persist()
     }
 

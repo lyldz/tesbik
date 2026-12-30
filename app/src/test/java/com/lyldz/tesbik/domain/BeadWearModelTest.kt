@@ -664,4 +664,50 @@ class BeadWearModelTest {
             assertTrue(durability in BeadWearModel.MIN_DURABILITY..BeadWearModel.MAX_DURABILITY)
         }
     }
+
+    @Test
+    fun stageForBeadSaturatesForHugeLifetimeWithoutIntOverflow() {
+        val lifetimes = listOf(
+            37020L,
+            1_000_000L,
+            2_000_000_000_000L,
+            4_000_000_000_000L,
+            5_000_000_000_000L,
+            Long.MAX_VALUE
+        )
+        for (seed in listOf(111L, -42L, Long.MAX_VALUE)) {
+            for (beadId in 0..5) {
+                var previous = -1
+                for (lifetime in lifetimes) {
+                    val stage = BeadWearModel.stageForBead(lifetime, seed, beadId)
+                    assertTrue(
+                        "stage monotonic at seed=$seed bead=$beadId lifetime=$lifetime",
+                        stage >= previous
+                    )
+                    assertEquals(
+                        "stage saturates at 30 for seed=$seed bead=$beadId lifetime=$lifetime",
+                        30,
+                        stage
+                    )
+                    previous = stage
+                }
+            }
+        }
+    }
+
+    @Test
+    fun incrementLifetimeTotalSaturatesAtLongMax() {
+        assertEquals(
+            Long.MAX_VALUE,
+            WearCounters.incrementLifetimeTotal(Long.MAX_VALUE - 1L, 2)
+        )
+        assertEquals(
+            Long.MAX_VALUE,
+            WearCounters.incrementLifetimeTotal(Long.MAX_VALUE, 1)
+        )
+        assertEquals(
+            Long.MAX_VALUE,
+            WearCounters.incrementLifetimeTotal(Long.MAX_VALUE, Int.MAX_VALUE)
+        )
+    }
 }

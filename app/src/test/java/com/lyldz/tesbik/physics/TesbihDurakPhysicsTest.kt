@@ -463,4 +463,23 @@ class TesbihDurakPhysicsTest {
         engine.setTarget(null)
         assertTrue(engine.snapshot.duraks.isEmpty())
     }
+
+    @Test
+    fun settledDurakStaysOnLowerStackWhenForwardCountingWrapsPastMidpoint() {
+        val engine = TesbihPhysicsEngine()
+        engine.configure(32, 0, 99)
+        repeat(51) { engine.triggerTapAdvance() }
+        var elapsed = 0f
+        while (elapsed < 9f) {
+            engine.step(0.032f)
+            elapsed += 0.032f
+        }
+        assertEquals(83, engine.snapshot.counter)
+        assertTrue(engine.snapshot.inFlightBeads.isEmpty())
+
+        val divider = durak(engine, 33)!!
+        assertEquals(DurakPhase.SEATED, divider.phase)
+        assertEquals(DurakStack.LOWER, divider.stack)
+        assertTrue("settled durak must keep landed=true", divider.landed)
+    }
 }

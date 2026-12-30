@@ -612,4 +612,74 @@ class TesbihPhysicsEngineTest {
             fastImpact > slowImpact
         )
     }
+
+    @Test
+    fun mode33_undoAfterOpeningNewRoundRestoresStopped33() {
+        val engine = TesbihPhysicsEngine()
+        engine.configure(33, 0, 33)
+
+        engine.triggerTapAdvance()
+        val opener = stepFor(engine, 1.5f).single { it.kind == PhysicsEventKind.COUNT_CHANGED }
+        assertTrue(opener.isRoundComplete)
+        assertEquals(1, opener.newCounter)
+        assertEquals(1, opener.newCompletedRounds)
+        assertEquals(1, engine.snapshot.counter)
+        assertEquals(1, engine.snapshot.completedRounds)
+
+        engine.updateDrag(-0.5f)
+        engine.onDragEnd(0f)
+        val undo = stepFor(engine, 1.5f).single { it.kind == PhysicsEventKind.COUNT_CHANGED }
+        assertEquals(-1, undo.delta)
+        assertEquals(33, undo.newCounter)
+        assertEquals(0, undo.newCompletedRounds)
+        assertEquals(33, engine.snapshot.counter)
+        assertEquals(0, engine.snapshot.completedRounds)
+    }
+
+    @Test
+    fun mode100_overlappingImameAndUndoDoesNotCompleteRoundEarly() {
+        val engine = TesbihPhysicsEngine()
+        engine.configure(99, 0, 100)
+        engine.triggerTapAdvance()
+        engine.updateDrag(-0.5f)
+        engine.onDragEnd(0f)
+
+        val events = stepFor(engine, 1.5f)
+        val counts = events.filter { it.kind == PhysicsEventKind.COUNT_CHANGED }
+        assertTrue("no premature round completion", counts.none { it.isRoundComplete })
+        assertEquals(0, engine.snapshot.completedRounds)
+        assertTrue(engine.snapshot.counter in 98..99)
+        assertTrue(
+            "rejected forward imame is flagged for launch-tag cleanup",
+            events.any {
+                it.kind == PhysicsEventKind.SNAPPED_BACK && it.isEliminatedForwardLaunch
+            }
+        )
+    }
+
+    @Test
+    fun mode99_outOfSequenceImameSnappedBackFlagsEliminatedForwardLaunch() {
+        val engine = TesbihPhysicsEngine()
+        engine.configure(99, 0, 99)
+        engine.triggerTapAdvance()
+        engine.updateDrag(-0.5f)
+        engine.onDragEnd(0f)
+
+        val events = stepFor(engine, 1.5f)
+        assertEquals(0, engine.snapshot.completedRounds)
+        assertEquals(98, engine.snapshot.counter)
+        val snapped = events.single { it.kind == PhysicsEventKind.SNAPPED_BACK }
+        assertTrue(snapped.isEliminatedForwardLaunch)
+    }
+
+    @Test
+    fun serbestMode_counterSaturatesAtIntMaxWithoutWrapping() {
+        val engine = TesbihPhysicsEngine()
+        engine.configure(Int.MAX_VALUE, 0, null)
+        engine.triggerTapAdvance()
+        val event = stepFor(engine, 1.5f).single { it.kind == PhysicsEventKind.COUNT_CHANGED }
+        assertEquals(1, event.delta)
+        assertEquals(Int.MAX_VALUE, event.newCounter)
+        assertEquals(Int.MAX_VALUE, engine.snapshot.counter)
+    }
 }

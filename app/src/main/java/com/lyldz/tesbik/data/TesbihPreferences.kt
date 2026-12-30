@@ -2,6 +2,7 @@ package com.lyldz.tesbik.data
 
 import android.content.Context
 import androidx.datastore.core.DataStore
+import androidx.datastore.core.handlers.ReplaceFileCorruptionHandler
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
@@ -11,6 +12,7 @@ import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.lyldz.tesbik.domain.BeadWearModel
+import com.lyldz.tesbik.domain.TesbihRoundModel
 import com.lyldz.tesbik.domain.WearCounters
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
@@ -23,7 +25,8 @@ import java.time.LocalDate
 import java.util.Locale
 
 private val Context.tesbihDataStore: DataStore<Preferences> by preferencesDataStore(
-    name = "tesbih_preferences"
+    name = "tesbih_preferences",
+    corruptionHandler = ReplaceFileCorruptionHandler { emptyPreferences() }
 )
 
 /**
@@ -163,33 +166,54 @@ class TesbihPreferences(context: Context) {
 
     private fun Preferences.toStoredState(): TesbihStoredState {
         val today = LocalDate.now().toEpochDay()
-        val storedDay = this[Keys.DAILY_EPOCH_DAY] ?: today
+        // Read through the name->value map and check each wire type so a
+        // mismatched preference value falls back safely instead of throwing
+        // ClassCastException and wiping every setting in the ViewModel.
+        val raw = asMap().entries.associate { it.key.name to it.value }
+        fun readString(key: Preferences.Key<String>): String? = raw[key.name] as? String
+        fun readInt(key: Preferences.Key<Int>): Int? = raw[key.name] as? Int
+        fun readLong(key: Preferences.Key<Long>): Long? = raw[key.name] as? Long
+        fun readBoolean(key: Preferences.Key<Boolean>): Boolean? = raw[key.name] as? Boolean
+
+        val storedDay = readLong(Keys.DAILY_EPOCH_DAY) ?: today
         val sameDay = storedDay == today
         val lifetimeTotals = HashMap<BeadMaterial, Long>(BeadMaterial.values().size)
         val seeds = HashMap<BeadMaterial, Long>(BeadMaterial.values().size)
         for (material in BeadMaterial.values()) {
             lifetimeTotals[material] =
-                (this[Keys.wearLifetime(material)] ?: 0L).coerceAtLeast(0L)
-            seeds[material] = this[Keys.wearSeed(material)] ?: 0L
+                (readLong(Keys.wearLifetime(material)) ?: 0L).coerceAtLeast(0L)
+            seeds[material] = readLong(Keys.wearSeed(material)) ?: 0L
         }
+        val seriesMode = parseEnum(readString(Keys.SERIES_MODE), SeriesMode.M99)
+        val storedActiveTarget = readInt(Keys.ACTIVE_TARGET)
+        val hasActiveTarget = storedActiveTarget != null
+        val activeTarget = storedActiveTarget?.takeIf { it > 0 }
+        val counterTarget = when {
+            hasActiveTarget -> activeTarget
+            raw.containsKey(Keys.SERIES_MODE.name) -> seriesMode.target
+            else -> null
+        }
+        val storedCounter = (readInt(Keys.COUNTER) ?: 0).coerceAtLeast(0)
         return TesbihStoredState(
-            activeZikirId = this[Keys.ACTIVE_ZIKIR_ID],
-            counter = (this[Keys.COUNTER] ?: 0).coerceAtLeast(0),
-            completedRounds = (this[Keys.COMPLETED_ROUNDS] ?: 0).coerceAtLeast(0),
-            dailyTotal = if (sameDay) (this[Keys.DAILY_TOTAL] ?: 0).coerceAtLeast(0) else 0,
+            activeZikirId = readString(Keys.ACTIVE_ZIKIR_ID),
+            counter = TesbihRoundModel.sanitizeCounterForTarget(storedCounter, counterTarget),
+            completedRounds = (readInt(Keys.COMPLETED_ROUNDS) ?: 0).coerceAtLeast(0),
+            dailyTotal = if (sameDay) (readInt(Keys.DAILY_TOTAL) ?: 0).coerceAtLeast(0) else 0,
             dailyEpochDay = today,
-            seriesMode = parseEnum(this[Keys.SERIES_MODE], SeriesMode.M99),
-            activeTarget = this[Keys.ACTIVE_TARGET]?.takeIf { it > 0 },
-            hasActiveTarget = this[Keys.ACTIVE_TARGET] != null,
-            material = parseEnum(this[Keys.MATERIAL], BeadMaterial.KEHRIBAR),
-            soundEnabled = this[Keys.SOUND_ENABLED] ?: true,
-            hapticsEnabled = this[Keys.HAPTICS_ENABLED] ?: true,
-            leftHandMode = this[Keys.LEFT_HAND_MODE] ?: false,
-            showArabic = this[Keys.SHOW_ARABIC] ?: true,
-            tapToAdvanceEnabled = this[Keys.TAP_TO_ADVANCE] ?: true,
-            customZikirs = decodeCustomZikirs(this[Keys.CUSTOM_ZIKIRS]),
-            wearEnabled = this[Keys.WEAR_ENABLED] ?: true,
-            wearAlgorithmVersion = (this[Keys.WEAR_ALGORITHM_VERSION] ?: BeadWearModel.WEAR_ALGORITHM_VERSION)
+            seriesMode = seriesMode,
+            activeTarget = activeTarget,
+            hasActiveTarget = hasActiveTarget,
+            material = parseEnum(readString(Keys.MATERIAL), BeadMaterial.KEHRIBAR),
+            soundEnabled = readBoolean(Keys.SOUND_ENABLED) ?: true,
+            hapticsEnabled = readBoolean(Keys.HAPTICS_ENABLED) ?: true,
+            leftHandMode = readBoolean(Keys.LEFT_HAND_MODE) ?: false,
+            showArabic = readBoolean(Keys.SHOW_ARABIC) ?: true,
+            tapToAdvanceEnabled = readBoolean(Keys.TAP_TO_ADVANCE) ?: true,
+            customZikirs = decodeCustomZikirs(readString(Keys.CUSTOM_ZIKIRS)),
+            wearEnabled = readBoolean(Keys.WEAR_ENABLED) ?: true,
+            wearAlgorithmVersion = (
+                readInt(Keys.WEAR_ALGORITHM_VERSION) ?: BeadWearModel.WEAR_ALGORITHM_VERSION
+                )
                 .takeIf { it >= 1 } ?: BeadWearModel.WEAR_ALGORITHM_VERSION,
             wearCounters = WearCounters(
                 lifetimeTotals = lifetimeTotals,
@@ -208,14 +232,25 @@ class TesbihPreferences(context: Context) {
         return try {
             val array = JSONArray(raw)
             val result = ArrayList<ZikirItem>(array.length())
+            val usedIds = HashSet<String>()
             for (i in 0 until array.length()) {
                 val obj = array.optJSONObject(i) ?: continue
-                val name = obj.optString("name").trim()
+                val rawName = obj.opt("name")
+                if (rawName !is String) continue
+                val name = rawName.trim()
                 if (name.isEmpty()) continue
-                val id = obj.optString("id").trim().ifEmpty { "custom_${name.hashCode()}_$i" }
-                val arabic = obj.optString("arabic")
+                val rawId = obj.opt("id") as? String
+                val baseId = rawId?.trim()?.takeIf { it.isNotEmpty() }
+                    ?: "custom_${name.hashCode()}_$i"
+                var id = baseId
+                var suffix = 1
+                while (!usedIds.add(id)) {
+                    id = "${baseId}_$suffix"
+                    suffix++
+                }
+                val arabic = (obj.opt("arabic") as? String) ?: ""
                 val target = if (obj.has("defaultTarget") && !obj.isNull("defaultTarget")) {
-                    obj.optInt("defaultTarget", 0).takeIf { it > 0 }
+                    (obj.opt("defaultTarget") as? Int)?.takeIf { it > 0 }
                 } else {
                     null
                 }
