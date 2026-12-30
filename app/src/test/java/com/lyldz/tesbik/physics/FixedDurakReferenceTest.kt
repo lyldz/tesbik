@@ -65,17 +65,19 @@ class FixedDurakReferenceTest {
 
     @Test
     fun waitingUpperDurakStaysOnFixedUpperReferenceAtHalfProgress() {
-        // Drag case: dragProgress = 0.5 moves bead 33 itself, so its separator
-        // waits under the fixed upper slot 1. Raw reference:
-        // upper slot1 centre = -1.2D - 1D - 0.4D * (1 - 0.5) = -2.4D
-        // waiting centre = -2.4D + 0.5D + 0.2D = -1.7D (no +0.5D totalShift).
+        // Drag case: dragProgress = 0.5 moves bead 33 itself across the free
+        // gap (progress 0.5 / CONTACT_FRACTION), so its separator waits under
+        // the fixed upper slot 1. Raw reference:
+        // upper slot1 centre = -1.2D - 1D - 0.4D * (1 - gapProgress)
+        // waiting centre = center + 0.5D + 0.2D (no +0.5D totalShift).
         val dragEngine = TesbihPhysicsEngine()
         dragEngine.configure(32, 0, 99)
         dragEngine.updateDrag(0.5f)
+        val dragProgress = TesbihPhysicsEngine.dragToGapProgress(0.5f)
         val waitingDrag = durak(dragEngine, 33)
         assertEquals(DurakPhase.WAITING_UPPER, waitingDrag.phase)
         val expectedDrag = TesbihPhysicsEngine.DURAK_SLOT_UPPER_Y_D - 1f -
-            TesbihPhysicsEngine.DURAK_SEAM_EXTRA_D * (1f - 0.5f) +
+            TesbihPhysicsEngine.DURAK_SEAM_EXTRA_D * (1f - dragProgress) +
             TesbihPhysicsEngine.DURAK_BEAD_HALF_D +
             TesbihPhysicsEngine.DURAK_CLEARANCE_D
         assertEquals(expectedDrag, waitingDrag.yFromGapCenterD, 1e-4f)

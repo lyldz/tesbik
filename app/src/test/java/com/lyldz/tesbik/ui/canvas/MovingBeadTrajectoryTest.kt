@@ -9,10 +9,11 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * Regression tests for the moving-bead trajectory: each bead must depend only
- * on its own progress (d + openGap travel), never on the summed shift of other
- * moving beads, so rapid double pulls cannot push the first bead into the fixed
- * lower stack.
+ * Regression tests for the moving-bead trajectory: a moving bead crosses only
+ * the free open gap (1.4D) from its source slot until it touches the opposite
+ * stack (centre distance == 1.0D). Progress is strictly the bead's own
+ * free-gap travel fraction, never the summed shift of other moving beads, so
+ * the bead can never dive into the fixed lower/upper stack.
  */
 class MovingBeadTrajectoryTest {
 
@@ -24,9 +25,9 @@ class MovingBeadTrajectoryTest {
     private val r = d * 0.5f
     private val upperSlot0Y = gapTop - r
     private val lowerSlot0Y = gapBottom + r
+    private val upperContactY = upperSlot0Y + openGap
+    private val lowerContactY = lowerSlot0Y - openGap
     private val cycle = 100
-
-    private fun travel(progress: Float): Float = progress * (d + openGap)
 
     private fun upperSlotFor(beadNumber: Int, counter: Int): Int =
         Math.floorMod(beadNumber - 1 - counter, cycle)
@@ -34,19 +35,28 @@ class MovingBeadTrajectoryTest {
     private fun forwardMovingY(beadNumber: Int, progress: Float, counter: Int): Float {
         val slot = upperSlotFor(beadNumber, counter)
         val baseY = upperSlot0Y - slot * d
-        return movingStrandItemY(baseY, 1, progress, d, openGap)
+        return movingStrandItemY(baseY, 1, progress, openGap)
     }
 
     @Test
-    fun singleBeadTrajectoryMatchesGapTravelInBothDirections() {
-        assertEquals(gapTop - r, movingStrandItemY(upperSlot0Y, 1, 0f, d, openGap), 1e-3f)
-        assertEquals(lowerSlot0Y, movingStrandItemY(upperSlot0Y, 1, 1f, d, openGap), 1e-3f)
-        assertEquals(lowerSlot0Y, movingStrandItemY(lowerSlot0Y, -1, 0f, d, openGap), 1e-3f)
-        assertEquals(gapTop - r, movingStrandItemY(lowerSlot0Y, -1, 1f, d, openGap), 1e-3f)
-        // Monotonic and clamped at both ends.
-        val mid = movingStrandItemY(upperSlot0Y, 1, 0.5f, d, openGap)
-        assertTrue(mid > upperSlot0Y && mid < lowerSlot0Y)
-        assertEquals(movingStrandItemY(upperSlot0Y, 1, 1f, d, openGap), movingStrandItemY(upperSlot0Y, 1, 1.5f, d, openGap), 1e-4f)
+    fun singleBeadTravelsOnlyTheOpenGapUntilContactInBothDirections() {
+        // Start at the source slot, stop at 1.0D centre distance from the top
+        // bead of the opposite stack (never at its centre).
+        assertEquals(upperSlot0Y, movingStrandItemY(upperSlot0Y, 1, 0f, openGap), 1e-3f)
+        val forwardContact = movingStrandItemY(upperSlot0Y, 1, 1f, openGap)
+        assertEquals(upperContactY, forwardContact, 1e-3f)
+        assertEquals("forward contact must be 1.0D above lower slot 0", d, lowerSlot0Y - forwardContact, 1e-3f)
+
+        assertEquals(lowerSlot0Y, movingStrandItemY(lowerSlot0Y, -1, 0f, openGap), 1e-3f)
+        val backwardContact = movingStrandItemY(lowerSlot0Y, -1, 1f, openGap)
+        assertEquals(lowerContactY, backwardContact, 1e-3f)
+        assertEquals("upward contact must be 1.0D below upper slot 0", d, backwardContact - upperSlot0Y, 1e-3f)
+
+        // Monotonic through the gap and hard-clamped at both ends.
+        val mid = movingStrandItemY(upperSlot0Y, 1, 0.5f, openGap)
+        assertTrue(mid > upperSlot0Y && mid < forwardContact)
+        assertEquals(forwardContact, movingStrandItemY(upperSlot0Y, 1, 1.5f, openGap), 1e-4f)
+        assertEquals(lowerSlot0Y, movingStrandItemY(lowerSlot0Y, -1, -0.4f, openGap), 1e-4f)
     }
 
     @Test
@@ -70,19 +80,28 @@ class MovingBeadTrajectoryTest {
                 // Drag bead number: counter + pendingDown + 1 = 2 (slot 1).
                 val dragNumber = Math.floorMod(counter + 1, cycle) + 1
                 val dragSlot = upperSlotFor(dragNumber, counter)
+                val dragGapProgress = TesbihPhysicsEngine.dragToGapProgress(midSnap.dragProgress)
                 val yDrag = movingStrandItemY(
                     upperSlot0Y - dragSlot * d,
                     1,
-                    midSnap.dragProgress.coerceIn(0f, 1f),
-                    d,
+                    dragGapProgress,
                     openGap,
                 )
-                assertTrue("bead 1 must stay above the fixed lower slot, y=$y1", y1 <= lowerSlot0Y + 1e-3f)
-                assertTrue("second dragged bead must stay above the fixed lower slot, y=$yDrag", yDrag <= lowerSlot0Y + 1e-3f)
-                assertTrue("bead 1 should be near landing, progress=${bead1.progress}", y1 > upperSlot0Y + travel(0.8f))
+                assertTrue(
+                    "bead 1 must stay at/above the lower contact boundary, y=$y1",
+                    y1 <= upperContactY + 1e-3f,
+                )
+                assertTrue(
+                    "second dragged bead must stay at/above the lower contact boundary, y=$yDrag",
+                    yDrag <= upperContactY + 1e-3f,
+                )
+                assertTrue(
+                    "bead 1 should be near contact, progress=${bead1.progress}",
+                    y1 > upperSlot0Y + 0.8f * openGap,
+                )
                 assertEquals(
                     "dragProgress must not leak into bead 1's own trajectory",
-                    upperSlot0Y + travel(bead1.progress.coerceIn(0f, 1f)),
+                    upperSlot0Y + bead1.progress.coerceIn(0f, 1f) * openGap,
                     y1,
                     1e-3f,
                 )
@@ -92,8 +111,8 @@ class MovingBeadTrajectoryTest {
                     (bead1.progress.coerceIn(0f, 1f) + midSnap.dragProgress) * d +
                     bead1.progress.coerceIn(0f, 1f) * openGap
                 assertTrue(
-                    "scenario must reproduce the old overflow (old=$oldFormulaY limit=$lowerSlot0Y)",
-                    oldFormulaY > lowerSlot0Y,
+                    "scenario must reproduce the old overlap (old=$oldFormulaY contact=$lowerContactY)",
+                    oldFormulaY > lowerContactY,
                 )
                 launchedSecondPull = true
                 break
@@ -119,12 +138,13 @@ class MovingBeadTrajectoryTest {
             if (snap.inFlightBeads.size >= 2) sawTwoMoving = true
             for (bead in snap.inFlightBeads) {
                 assertTrue("forward beads only in this scenario", bead.direction > 0)
-                val y = forwardMovingY(bead.beadNumber, bead.progress.coerceIn(0f, 1f), snap.counter)
+                val y = forwardMovingY(bead.beadNumber, bead.progress.coerceIn(0f, 1f), snap.counter) +
+                    snap.slideOffsetD * d
                 assertTrue("moving bead ${bead.beadNumber} finite", y.isFinite())
                 assertTrue(
                     "moving bead ${bead.beadNumber} (counter=${snap.counter}, p=${bead.progress}) " +
-                        "must not cross the fixed lower slot boundary $lowerSlot0Y, y=$y",
-                    y <= lowerSlot0Y + 1e-3f,
+                        "must not cross contact boundary $upperContactY, y=$y",
+                    y <= upperContactY + 1e-3f,
                 )
                 if (y > maxY) maxY = y
             }
@@ -135,7 +155,7 @@ class MovingBeadTrajectoryTest {
         assertEquals("two taps count exactly two beads", 2, counts)
         assertEquals(2, engine.snapshot.counter)
         assertTrue("in-flight beads should clear", engine.snapshot.inFlightBeads.isEmpty())
-        assertTrue("moving beads must approach the fixed lower slot boundary", maxY > lowerSlot0Y - d * 0.5f)
-        assertFalse("maxY must remain bounded", maxY > lowerSlot0Y + 1e-3f)
+        assertTrue("moving beads must approach the contact boundary", maxY > upperContactY - d * 0.5f)
+        assertFalse("maxY must remain bounded at contact", maxY > upperContactY + 1e-3f)
     }
 }

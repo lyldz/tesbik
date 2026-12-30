@@ -36,6 +36,8 @@ import com.lyldz.tesbik.domain.WearMark
 import com.lyldz.tesbik.domain.WearMarkKind
 import com.lyldz.tesbik.physics.PhysicsDrawFrame
 import com.lyldz.tesbik.physics.PhysicsEvent
+import com.lyldz.tesbik.physics.RopeCurveMath
+import com.lyldz.tesbik.physics.StrandLayoutMath
 import com.lyldz.tesbik.physics.TesbihPhysicsEngine
 import com.lyldz.tesbik.ui.theme.TesbihPalette
 import com.lyldz.tesbik.ui.theme.WearProfile
@@ -61,7 +63,7 @@ const val BEAD_OPEN_GAP_RATIO = TesbihPhysicsEngine.GAP_TO_DIAMETER_RATIO
 
 /**
  * Finger travel that moves the active bead 1:1 from its seat in one group to
- * the other group: open gap (1.70 D) plus the bead's own diameter (1.00 D).
+ * the other group: open gap (1.40 D) plus the bead's own diameter (1.00 D).
  */
 const val BEAD_STEP_TRAVEL_RATIO = 1f + BEAD_OPEN_GAP_RATIO
 
@@ -79,12 +81,6 @@ private const val MAX_POLES = 256
 
 private const val ITEM_KIND_BEAD = 0
 private const val ITEM_KIND_IMAME = 1
-
-/** Extra clearance beyond touching bead surfaces around a divider disk (bead diameters). */
-private const val DIVIDER_SEAT_EXTRA_RATIO = 0.40f
-
-/** Extra clearance on each side of the elongated imame (bead diameters). */
-private const val IMAME_SEAT_EXTRA_RATIO = 0.40f
 
 /** Imame height in bead diameters. */
 private const val IMAME_HEIGHT_RATIO = 1.72f
@@ -122,19 +118,19 @@ private fun beadWearIdFor(number: Int): Int =
     Math.floorMod(number - 1, TesbihRoundModel.MAX_BEADS)
 
 /**
- * Own-progress vertical trajectory of a moving bead: full travel from its
- * source slot to its landing slot is one bead diameter plus the open gap
- * (`d + openGap`, i.e. 2.4D). Depending only on this bead's own progress keeps
- * rapid multi-bead pulls from summing another bead's shift and embedding into
- * the fixed lower/upper stack.
+ * Own-progress vertical trajectory of a moving bead: the bead travels only
+ * the free open gap ([openGapPx], 1.4D) from its source stack slot until its
+ * surface touches the opposite stack (progress == 1). The remaining 1.0D
+ * seating slide of the stacks is owned by the engine's shared `slideOffsetD`,
+ * which is already baked into [baseY]. Depending only on this bead's own
+ * progress keeps rapid multi-bead pulls collision-free.
  */
 internal fun movingStrandItemY(
     baseY: Float,
     direction: Int,
     progress: Float,
-    beadDiameterPx: Float,
     openGapPx: Float,
-): Float = baseY + direction * progress.coerceIn(0f, 1f) * (beadDiameterPx + openGapPx)
+): Float = baseY + direction * progress.coerceIn(0f, 1f) * openGapPx
 
 /**
  * Reusable per-canvas buffers for the allocation-free draw path.
@@ -379,24 +375,10 @@ private class StrandRenderCache(
     }
 
     fun sampleAtY(y: Float) {
-        val n = ropeNodeCount
-        val u = (y / h) * (n - 1)
-        when {
-            u <= 0f -> {
-                sampledX = curveX[0]
-                sampledDxDy = curveDxDy[0]
-            }
-            u >= n - 1 -> {
-                sampledX = curveX[n - 1]
-                sampledDxDy = curveDxDy[n - 1]
-            }
-            else -> {
-                val i = u.toInt()
-                val f = u - i
-                sampledX = curveX[i] + (curveX[i + 1] - curveX[i]) * f
-                sampledDxDy = curveDxDy[i] + (curveDxDy[i + 1] - curveDxDy[i]) * f
-            }
-        }
+        // Evaluate the exact same Catmull-Rom cubic Bezier that draws the cord,
+        // so every bead centre / divider / hole sits exactly on the silk.
+        sampledX = RopeCurveMath.screenXAtY(curveX, ropeNodeCount, h, y)
+        sampledDxDy = RopeCurveMath.screenSlopeDxDyAtY(curveX, ropeNodeCount, h, y)
         sampledTiltDeg = atan2(sampledDxDy, 1f) * RAD_TO_DEG
     }
 
@@ -1302,26 +1284,12 @@ private fun DrawScope.drawStrand(
     val gapCenterY = h * GAP_CENTER_FRACTION
     val gapTop = gapCenterY - openGap * 0.5f
     val gapBottom = gapCenterY + openGap * 0.5f
+    val slideOffsetPx = frame.slideOffsetD * d
 
     val target = frame.target?.takeIf { it > 0 }
     val counter = frame.counter.coerceAtLeast(0)
 
-    val dividerSeatExtraPx = d * DIVIDER_SEAT_EXTRA_RATIO
-    val imameSeatExtraPx = d * IMAME_SEAT_EXTRA_RATIO
-    fun hasDividerAfter(number: Int): Boolean = engine.shouldShowDividerAfter(number)
-
     val roundCycle = TesbihRoundModel.strandCycleForTarget(target)
-    val hasImameSlot = TesbihRoundModel.hasImameSlot(target)
-
-    // Extra clearance threaded between a bead/imame and its neighbour.
-    fun seamExtraAfter(number: Int): Float = when {
-        hasImameSlot && (
-            number == TesbihRoundModel.MAX_BEADS ||
-                number == TesbihRoundModel.IMAME_POSITION
-            ) -> imameSeatExtraPx
-        hasDividerAfter(number) -> dividerSeatExtraPx
-        else -> 0f
-    }
 
     // ---- single centre-curve sample per frame -----------------------------
     // Curve positions, local slopes (dx/dy) and cumulative arc length are
@@ -1435,28 +1403,29 @@ private fun DrawScope.drawStrand(
         }
     }
     val showDragBead = dragDir != 0 && !dragIsInFlight
-    val dragAmount = if (showDragBead) abs(dragSigned).coerceIn(0f, 1f) else 0f
+    // The dragged bead crosses only the free 1.4D gap before touching the
+    // opposite stack; raw finger travel beyond contact is hard clamped here
+    // so the bead can never overlap its neighbour.
+    val dragAmount = if (showDragBead) {
+        TesbihPhysicsEngine.dragToGapProgress(dragSigned)
+    } else {
+        0f
+    }
 
     // Every bead that is currently moving either from the engine or the finger.
     // Stored in reusable primitive arrays (no per-frame list allocations).
-    fun addProbe(number: Int, direction: Int, progress: Float) {
-        if (cache.probeCount >= MAX_PROBES) return
-        val idx = cache.probeCount
-        cache.probeNumber[idx] = number
-        cache.probeDirection[idx] = direction
-        cache.probeProgress[idx] = progress
-        cache.probeCount = idx + 1
-    }
-    for (i in 0 until frame.inFlightCount) {
-        addProbe(
-            frame.inFlightBeadNumber[i],
-            frame.inFlightDirection[i],
-            frame.inFlightProgress[i].coerceIn(0f, 1f),
-        )
-    }
-    if (showDragBead) {
-        addProbe(dragNumber, dragDir, dragAmount)
-    }
+    cache.probeCount = StrandLayoutMath.fillProbes(
+        target = target,
+        counter = counter,
+        inFlightNumbers = frame.inFlightBeadNumber,
+        inFlightDirections = frame.inFlightDirection,
+        inFlightProgress = frame.inFlightProgress,
+        inFlightCount = frame.inFlightCount,
+        dragProgress = frame.dragProgress,
+        outNumbers = cache.probeNumber,
+        outDirections = cache.probeDirection,
+        outProgress = cache.probeProgress,
+    )
 
     fun leavingProgress(numberA: Int, numberB: Int, leavingDirection: Int): Float {
         var progress = 0f
@@ -1492,42 +1461,29 @@ private fun DrawScope.drawStrand(
     val upperSlotY = cache.upperSlotY
     val lowerSlotY = cache.lowerSlotY
 
-    val incomingUpperIndex = nextLandingIndex(-1)
-    var upperExtra = if (incomingUpperIndex >= 0) {
-        seamExtraAfter(cache.probeNumber[incomingUpperIndex]) *
-            cache.probeProgress[incomingUpperIndex].coerceIn(0f, 1f)
-    } else {
-        0f
-    }
     for (i in 0 until upperCount) {
-        val number = upperNumber(i)
-        upperSlotY[i] = gapTop - r - i * d - upperExtra
-        val seam = seamExtraAfter(number)
-        if (seam > 0f) {
-            val leave = leavingProgress(number, upperNumber(i + 1), 1)
-            upperExtra += seam * (1f - leave)
-        }
-    }
-
-    var lowerExtra = 0f
-    val lowerSlot0Number = lowerNumber(0)
-    val incomingDownIndex = nextLandingIndex(1)
-    if (incomingDownIndex >= 0) {
-        val seam0 = seamExtraAfter(lowerSlot0Number)
-        if (seam0 > 0f) {
-            lowerExtra += seam0 * cache.probeProgress[incomingDownIndex].coerceIn(0f, 1f)
-        }
+        upperSlotY[i] = gapCenterY + StrandLayoutMath.upperSlotYD(
+            target = target,
+            counter = counter,
+            probeNumbers = cache.probeNumber,
+            probeDirections = cache.probeDirection,
+            probeProgress = cache.probeProgress,
+            probeCount = cache.probeCount,
+            slot = i,
+            slideOffsetD = frame.slideOffsetD,
+        ) * d
     }
     for (j in 0 until lowerCount) {
-        val number = lowerNumber(j)
-        if (j > 0) {
-            val seam = seamExtraAfter(number)
-            if (seam > 0f) {
-                val leave = leavingProgress(lowerNumber(j - 1), number, -1)
-                lowerExtra += seam * (1f - leave)
-            }
-        }
-        lowerSlotY[j] = gapBottom + r + j * d + lowerExtra
+        lowerSlotY[j] = gapCenterY + StrandLayoutMath.lowerSlotYD(
+            target = target,
+            counter = counter,
+            probeNumbers = cache.probeNumber,
+            probeDirections = cache.probeDirection,
+            probeProgress = cache.probeProgress,
+            probeCount = cache.probeCount,
+            slot = j,
+            slideOffsetD = frame.slideOffsetD,
+        ) * d
     }
 
     fun isHiddenUpper(number: Int): Boolean {
@@ -1609,7 +1565,57 @@ private fun DrawScope.drawStrand(
         if (cache.movingCount >= MAX_MOVING_ITEMS) return
         // Own progress only: no other bead's movement can push this bead past
         // its landing boundary (progress 1 -> gapBottom + r for a forward bead).
-        val y = movingStrandItemY(baseY, direction, progress, d, openGap)
+        var y = movingStrandItemY(baseY, direction, progress, openGap)
+        // Hard contact boundary: a moving bead/imame can never cross a
+        // stationary neighbour on its destination side (e.g. an out-of-order
+        // forward kamış/imame while a newly landed bead is already on the
+        // upper stack) nor a visible separator disk.
+        val movingHalfPx = if (kind == ITEM_KIND_IMAME) d * IMAME_HEIGHT_RATIO * 0.5f else r
+        for (idx in 0 until cache.itemCount) {
+            val otherHalfPx = if (cache.itemKind[idx] == ITEM_KIND_IMAME) {
+                d * IMAME_HEIGHT_RATIO * 0.5f
+            } else {
+                r
+            }
+            y = StrandLayoutMath.constrainMovingYD(
+                proposedYD = y,
+                movingHalfD = movingHalfPx,
+                direction = direction,
+                baseYD = baseY,
+                neighborYD = cache.itemY[idx],
+                neighborHalfD = otherHalfPx,
+            )
+        }
+        val durakBuffer = frame.duraks
+        for (idx in 0 until durakBuffer.count) {
+            if (!durakBuffer.hasVisual[idx]) continue
+            val durakY = gapCenterY + durakBuffer.yFromGapCenterD[idx] * d
+            y = StrandLayoutMath.constrainMovingYD(
+                proposedYD = y,
+                movingHalfD = movingHalfPx,
+                direction = direction,
+                baseYD = baseY,
+                neighborYD = durakY,
+                neighborHalfD = d * DIVIDER_RY_RATIO,
+            )
+        }
+        // Other moving items already collected this frame (in-flight queue or
+        // an opposing finger-held bead) share the same hard contact rule.
+        for (idx in 0 until cache.movingCount) {
+            val otherHalfPx = if (cache.movingKind[idx] == ITEM_KIND_IMAME) {
+                d * IMAME_HEIGHT_RATIO * 0.5f
+            } else {
+                r
+            }
+            y = StrandLayoutMath.constrainMovingYD(
+                proposedYD = y,
+                movingHalfD = movingHalfPx,
+                direction = direction,
+                baseYD = baseY,
+                neighborYD = cache.movingY[idx],
+                neighborHalfD = otherHalfPx,
+            )
+        }
         cache.sampleAtY(y)
         val idx = cache.movingCount
         cache.movingX[idx] = cache.sampledX
@@ -1627,10 +1633,10 @@ private fun DrawScope.drawStrand(
         val v = frame.inFlightProgress[i].coerceIn(0f, 1f)
         val baseY = if (direction >= 0) {
             val slot = findUpperSlot(number)
-            if (slot >= 0) upperSlotY[slot] else gapTop - r
+            if (slot >= 0) upperSlotY[slot] else gapTop - r + slideOffsetPx
         } else {
             val slot = findLowerSlot(number)
-            if (slot >= 0) lowerSlotY[slot] else gapBottom + r
+            if (slot >= 0) lowerSlotY[slot] else gapBottom + r + slideOffsetPx
         }
         val kind = if (engine.isImameBead(number)) ITEM_KIND_IMAME else ITEM_KIND_BEAD
         addMovingItem(number, direction, v, baseY, kind)
@@ -1638,13 +1644,13 @@ private fun DrawScope.drawStrand(
     if (showDragBead) {
         val baseY = if (dragDir > 0) {
             val slot = findUpperSlot(dragNumber)
-            if (slot >= 0) upperSlotY[slot] else gapTop - r
+            if (slot >= 0) upperSlotY[slot] else gapTop - r + slideOffsetPx
         } else {
             val slot = findLowerSlot(dragNumber)
-            if (slot >= 0) lowerSlotY[slot] else gapBottom + r
+            if (slot >= 0) lowerSlotY[slot] else gapBottom + r + slideOffsetPx
         }
         val kind = if (engine.isImameBead(dragNumber)) ITEM_KIND_IMAME else ITEM_KIND_BEAD
-        addMovingItem(dragNumber, dragDir, abs(dragSigned).coerceIn(0f, 1f), baseY, kind)
+        addMovingItem(dragNumber, dragDir, dragAmount, baseY, kind)
     }
 
     // ---- thread-hole poles exposed to the open gap --------------------------
@@ -1679,25 +1685,30 @@ private fun DrawScope.drawStrand(
             if (otherY > y && (otherY - otherHalf) - (y + r) < d * 0.16f) bottomCovered = true
             if (topCovered && bottomCovered) break
         }
-        if (!topCovered && cache.poleCount < MAX_POLES) {
-            val poleY = y - r
-            cache.sampleAtY(poleY)
-            val p = cache.poleCount
-            cache.poleX[p] = cache.sampledX
-            cache.poleY[p] = poleY
-            cache.poleTilt[p] = cache.sampledTiltDeg
-            cache.poleGapBelow[p] = false
-            cache.poleCount = p + 1
-        }
-        if (!bottomCovered && cache.poleCount < MAX_POLES) {
-            val poleY = y + r
-            cache.sampleAtY(poleY)
-            val p = cache.poleCount
-            cache.poleX[p] = cache.sampledX
-            cache.poleY[p] = poleY
-            cache.poleTilt[p] = cache.sampledTiltDeg
-            cache.poleGapBelow[p] = true
-            cache.poleCount = p + 1
+        if (!topCovered || !bottomCovered) {
+            // Sample the curve once at the bead centre and place the entry /
+            // exit holes along the local tangent on the bead silhouette, so
+            // the cord enters and leaves exactly through the bore.
+            cache.sampleAtY(y)
+            val centerX = cache.sampledX
+            val slope = cache.sampledDxDy
+            val tiltDeg = cache.sampledTiltDeg
+            if (!topCovered && cache.poleCount < MAX_POLES) {
+                val p = cache.poleCount
+                cache.poleX[p] = centerX + RopeCurveMath.tangentPoleDeltaX(slope, r, top = true)
+                cache.poleY[p] = y + RopeCurveMath.tangentPoleDeltaY(slope, r, top = true)
+                cache.poleTilt[p] = tiltDeg
+                cache.poleGapBelow[p] = false
+                cache.poleCount = p + 1
+            }
+            if (!bottomCovered && cache.poleCount < MAX_POLES) {
+                val p = cache.poleCount
+                cache.poleX[p] = centerX + RopeCurveMath.tangentPoleDeltaX(slope, r, top = false)
+                cache.poleY[p] = y + RopeCurveMath.tangentPoleDeltaY(slope, r, top = false)
+                cache.poleTilt[p] = tiltDeg
+                cache.poleGapBelow[p] = true
+                cache.poleCount = p + 1
+            }
         }
     }
 
@@ -1928,9 +1939,11 @@ private fun DrawScope.drawTwistedCord(
         val p3x = if (i + 2 < nodeCount) cache.curveX[i + 2] else cache.curveX[i + 1]
         val p3y = if (i + 2 < nodeCount) cache.curveY[i + 2] else cache.curveY[i + 1]
         val c1x = p1x + (p2x - p0x) / 6f
-        val c1y = p1y + (p2y - p0y) / 6f
         val c2x = p2x - (p3x - p1x) / 6f
-        val c2y = p2y - (p3y - p1y) / 6f
+        // Linear vertical handles keep the Bezier parameter `t` proportional
+        // to screen height, matching RopeCurveMath exactly (no chord drift).
+        val c1y = p1y + (p2y - p1y) / 3f
+        val c2y = p2y - (p2y - p1y) / 3f
         centerPath.cubicTo(c1x, c1y, c2x, c2y, p2x, p2y)
     }
 

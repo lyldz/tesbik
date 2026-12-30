@@ -64,9 +64,10 @@ class TesbihPhysicsEngineTest {
         assertEquals(0f, engine.snapshot.dragProgress, 1e-5f)
         assertEquals(1, engine.snapshot.inFlightBeads.size)
         val flying = engine.snapshot.inFlightBeads.single()
+        val expectedGapProgress = TesbihPhysicsEngine.dragToGapProgress(0.45f)
         assertEquals(1, flying.direction)
-        assertEquals(0.45f, flying.progress, 1e-5f)
-        assertEquals(0.45f, flying.startProgress, 1e-5f)
+        assertEquals(expectedGapProgress, flying.progress, 1e-5f)
+        assertEquals(expectedGapProgress, flying.startProgress, 1e-5f)
         assertEquals(6, flying.beadNumber)
         assertFalse(flying.hasDurakAfter)
 
@@ -544,12 +545,13 @@ class TesbihPhysicsEngineTest {
         engine.onDragEnd(0f)
 
         val flying = engine.snapshot.inFlightBeads.single()
+        val expectedGapProgress = TesbihPhysicsEngine.dragToGapProgress(0.55f)
         assertTrue(
-            "Bead released at 55% must start at held progress, was ${flying.progress}",
-            flying.progress >= 0.54f
+            "Bead released at 55% finger travel must keep its free-gap progress, was ${flying.progress}",
+            flying.progress >= expectedGapProgress - 1e-4f
         )
-        assertEquals(0.55f, flying.progress, 1e-4f)
-        assertEquals(0.55f, flying.startProgress, 1e-4f)
+        assertEquals(expectedGapProgress, flying.progress, 1e-4f)
+        assertEquals(expectedGapProgress, flying.startProgress, 1e-4f)
 
         // After a small step it must still be moving forward, never rewind.
         val before = flying.progress
@@ -557,7 +559,7 @@ class TesbihPhysicsEngineTest {
         val after = engine.snapshot.inFlightBeads.singleOrNull()
         if (after != null) {
             assertTrue("Bead must not rewind: before=$before after=${after.progress}", after.progress >= before)
-            assertEquals(0.55f, after.startProgress, 1e-4f)
+            assertEquals(expectedGapProgress, after.startProgress, 1e-4f)
         }
     }
 
@@ -567,7 +569,10 @@ class TesbihPhysicsEngineTest {
 
         val slow = TesbihPhysicsEngine()
         slow.configure(0, 0, 99)
-        slow.updateDrag(0.5f)
+        // 0.4 finger fraction is above the count threshold and leaves enough
+        // of the free gap (1.4D) to observe acceleration before the collision
+        // now happens at contact.
+        slow.updateDrag(0.4f)
         slow.onDragEnd(0f)
         val initialSpeed = slow.snapshot.inFlightBeads.single().velocity
 
@@ -597,7 +602,7 @@ class TesbihPhysicsEngineTest {
 
         val fast = TesbihPhysicsEngine()
         fast.configure(0, 0, 99)
-        fast.updateDrag(0.5f)
+        fast.updateDrag(0.4f)
         fast.onDragEnd(9f)
         var fastImpact = -1f
         i = 0
