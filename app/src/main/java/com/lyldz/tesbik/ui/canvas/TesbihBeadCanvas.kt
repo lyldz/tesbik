@@ -44,6 +44,7 @@ import com.lyldz.tesbik.ui.theme.wearProfileFor
 import kotlin.math.abs
 import kotlin.math.atan2
 import kotlin.math.cos
+import kotlin.math.floor
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.sin
@@ -119,6 +120,21 @@ private const val MAX_WEAR_STYLE_ENTRIES = 8
 /** Real bead identity shared across 33/99/100 modes and serbest cycles. */
 private fun beadWearIdFor(number: Int): Int =
     Math.floorMod(number - 1, TesbihRoundModel.MAX_BEADS)
+
+/**
+ * Own-progress vertical trajectory of a moving bead: full travel from its
+ * source slot to its landing slot is one bead diameter plus the open gap
+ * (`d + openGap`, i.e. 2.4D). Depending only on this bead's own progress keeps
+ * rapid multi-bead pulls from summing another bead's shift and embedding into
+ * the fixed lower/upper stack.
+ */
+internal fun movingStrandItemY(
+    baseY: Float,
+    direction: Int,
+    progress: Float,
+    beadDiameterPx: Float,
+    openGapPx: Float,
+): Float = baseY + direction * progress.coerceIn(0f, 1f) * (beadDiameterPx + openGapPx)
 
 /**
  * Reusable per-canvas buffers for the allocation-free draw path.
@@ -1514,17 +1530,6 @@ private fun DrawScope.drawStrand(
         lowerSlotY[j] = gapBottom + r + j * d + lowerExtra
     }
 
-    // totalShift is kept as the active moving-bead trajectory input so count,
-    // progress and hand-off stay identical to the engine. It is deliberately
-    // NOT applied to the fixed upper/lower groups: only the active descending
-    // bead (and the engine-driven separator) travel along the rope curve.
-    var totalShift = 0f
-    for (i in 0 until frame.inFlightCount) {
-        totalShift += frame.inFlightDirection[i] * frame.inFlightProgress[i].coerceIn(0f, 1f) * d
-    }
-    if (showDragBead) totalShift += dragSigned * d
-    totalShift = totalShift.coerceIn(-5f * d, 5f * d)
-
     fun isHiddenUpper(number: Int): Boolean {
         for (i in 0 until cache.hiddenUpperCount) {
             if (cache.hiddenUpper[i] == number) return true
@@ -1602,7 +1607,9 @@ private fun DrawScope.drawStrand(
     // ---- collect moving items (engine in-flight + finger-held bead) ---------
     fun addMovingItem(number: Int, direction: Int, progress: Float, baseY: Float, kind: Int) {
         if (cache.movingCount >= MAX_MOVING_ITEMS) return
-        val y = baseY + totalShift + direction * progress * openGap
+        // Own progress only: no other bead's movement can push this bead past
+        // its landing boundary (progress 1 -> gapBottom + r for a forward bead).
+        val y = movingStrandItemY(baseY, direction, progress, d, openGap)
         cache.sampleAtY(y)
         val idx = cache.movingCount
         cache.movingX[idx] = cache.sampledX
@@ -1977,34 +1984,40 @@ private fun DrawScope.drawTwistedCord(
     val visibleArc = braidEndArc - braidStartArc
     if (visibleArc > 1f) {
         val twistStep = cordW * 0.82f
-        val twistCount = (visibleArc / twistStep).toInt().coerceIn(4, 90)
         val tilt = 0.60f
         val halfLen = cordW * 0.46f
         val dx = cos(tilt) * halfLen
         val dy = sin(tilt) * halfLen
         val grooveW = d * 0.014f
         val sheenW = d * 0.011f
+        // Anchor the twist grid to absolute material arc length: starting from
+        // floor(braidStartArc / twistStep) * twistStep and walking fixed
+        // twistStep increments prevents the braid from stretching/sliding when
+        // visibleArc rounds differently while the rope bends.
+        var arcA = floor(braidStartArc / twistStep) * twistStep
         var nodeHint = 0
-        for (i in 0..twistCount) {
-            val arcA = braidStartArc + visibleArc * (i / twistCount.toFloat())
-            nodeHint = cache.sampleByArc(arcA, nodeHint)
-            val sx = cache.sampledX
-            val sy = cache.sampledY
-            val slope = cache.sampledDxDy
-            val tangentLen = sqrt(1f + slope * slope)
-            val tx = slope / tangentLen
-            val ty = 1f / tangentLen
-            val nx = ty
-            val ny = -tx
-            drawLine(
-                color = palette.threadShadow.copy(alpha = 0.72f),
-                start = Offset(sx + nx * (-dx) + tx * (-dy), sy + ny * (-dx) + ty * (-dy)),
-                end = Offset(sx + nx * dx + tx * dy, sy + ny * dx + ty * dy),
-                strokeWidth = grooveW,
-                cap = StrokeCap.Round,
-            )
-            if (i < twistCount) {
-                val arcB = braidStartArc + visibleArc * ((i + 0.5f) / twistCount)
+        var iterations = 0
+        while (arcA <= braidEndArc && iterations < 96) {
+            if (arcA >= braidStartArc) {
+                nodeHint = cache.sampleByArc(arcA, nodeHint)
+                val sx = cache.sampledX
+                val sy = cache.sampledY
+                val slope = cache.sampledDxDy
+                val tangentLen = sqrt(1f + slope * slope)
+                val tx = slope / tangentLen
+                val ty = 1f / tangentLen
+                val nx = ty
+                val ny = -tx
+                drawLine(
+                    color = palette.threadShadow.copy(alpha = 0.72f),
+                    start = Offset(sx + nx * (-dx) + tx * (-dy), sy + ny * (-dx) + ty * (-dy)),
+                    end = Offset(sx + nx * dx + tx * dy, sy + ny * dx + ty * dy),
+                    strokeWidth = grooveW,
+                    cap = StrokeCap.Round,
+                )
+            }
+            val arcB = arcA + twistStep * 0.5f
+            if (arcB <= braidEndArc && arcB >= braidStartArc) {
                 nodeHint = cache.sampleByArc(arcB, nodeHint)
                 val bx = cache.sampledX
                 val by = cache.sampledY
@@ -2042,6 +2055,8 @@ private fun DrawScope.drawTwistedCord(
                     cap = StrokeCap.Round,
                 )
             }
+            arcA += twistStep
+            iterations++
         }
     }
 

@@ -151,7 +151,6 @@ class TesbihPhysicsEngine {
         private const val DIVIDER_SNAP_SPRING_C = 28f
         private const val SETTLE_EPSILON = 0.0005f
         private const val DRAG_EPSILON = 0.001f
-        private const val MAX_TOTAL_SHIFT_D = 5f
 
         // Rope / bee-line response tuning (bead-diameter units).
         const val DEFAULT_VIEWPORT_HEIGHT_D = 8.5f
@@ -731,7 +730,7 @@ class TesbihPhysicsEngine {
                         bead.direction > 0 && shouldShowDurakAfter(bead.beadNumber)
                     ) {
                         fillProbes(probes)
-                        waitingDurakYD(probes, totalShiftD(probes))
+                        waitingDurakYD(probes)
                     } else {
                         Float.NaN
                     }
@@ -1069,12 +1068,6 @@ class TesbihPhysicsEngine {
         }
     }
 
-    private fun totalShiftD(probes: ProbeBuffer): Float {
-        var shift = 0f
-        for (i in 0 until probes.count) shift += probes.direction[i] * probes.progress[i]
-        return shift.coerceIn(-MAX_TOTAL_SHIFT_D, MAX_TOTAL_SHIFT_D)
-    }
-
     private fun leavingProgress(
         probes: ProbeBuffer,
         numberA: Int,
@@ -1106,11 +1099,14 @@ class TesbihPhysicsEngine {
         return best
     }
 
-    /** Upper-stack bead centre Y in bead-diameter units from the gap centre. */
+    /**
+     * Upper-stack bead centre Y in bead-diameter units from the gap centre.
+     * This is the raw fixed reference used by the stationary groups (no
+     * totalShift): seated / waiting separators stay glued to these beads.
+     */
     private fun computeUpperSlotYD(
         slot: Int,
-        probes: ProbeBuffer,
-        totalShift: Float
+        probes: ProbeBuffer
     ): Float {
         var upperExtra = 0f
         val incomingUpper = nextLandingIndex(probes, -1)
@@ -1131,14 +1127,13 @@ class TesbihPhysicsEngine {
             }
             i++
         }
-        return y + totalShift
+        return y
     }
 
     /** Lower-stack bead centre Y in bead-diameter units from the gap centre. */
     private fun computeLowerSlotYD(
         slot: Int,
-        probes: ProbeBuffer,
-        totalShift: Float
+        probes: ProbeBuffer
     ): Float {
         var lowerExtra = 0f
         val incomingDown = nextLandingIndex(probes, 1)
@@ -1161,7 +1156,7 @@ class TesbihPhysicsEngine {
             y = DURAK_SLOT_LOWER_Y_D + j + lowerExtra
             j++
         }
-        return y + totalShift
+        return y
     }
 
     private fun durakOffsetD(number: Int): Float =
@@ -1195,60 +1190,60 @@ class TesbihPhysicsEngine {
         return 0
     }
 
-    private fun waitingDurakYD(probes: ProbeBuffer, totalShift: Float): Float {
+    private fun waitingDurakYD(probes: ProbeBuffer): Float {
         val slot = lowestVisibleUpperSlot(probes)
         val number = upperNumber(slot)
-        val centerY = computeUpperSlotYD(slot, probes, totalShift)
+        val centerY = computeUpperSlotYD(slot, probes)
         val halfHeight = if (isImameBead(number)) DURAK_IMAME_HALF_D else DURAK_BEAD_HALF_D
         return centerY + halfHeight + DURAK_CLEARANCE_D
     }
 
     private fun chooseSeat(
         beadNumber: Int,
-        probes: ProbeBuffer,
-        totalShift: Float
+        probes: ProbeBuffer
     ): DurakSeat {
         val upSlot = choosingUpperSlot(beadNumber)
         val lowSlot = choosingLowerSlot(beadNumber)
         val offset = durakOffsetD(beadNumber)
         return if (lowSlot <= upSlot) {
-            val beadY = computeLowerSlotYD(lowSlot, probes, totalShift)
+            val beadY = computeLowerSlotYD(lowSlot, probes)
             DurakSeat(beadY - offset, DurakStack.LOWER, lowSlot)
         } else {
-            val beadY = computeUpperSlotYD(upSlot, probes, totalShift)
+            val beadY = computeUpperSlotYD(upSlot, probes)
             DurakSeat(beadY - offset, DurakStack.UPPER, upSlot)
         }
     }
 
     private fun lowerSeatFor(
         beadNumber: Int,
-        probes: ProbeBuffer,
-        totalShift: Float
+        probes: ProbeBuffer
     ): DurakSeat {
         val lowSlot = choosingLowerSlot(beadNumber)
-        val beadY = computeLowerSlotYD(lowSlot, probes, totalShift)
+        val beadY = computeLowerSlotYD(lowSlot, probes)
         return DurakSeat(beadY - durakOffsetD(beadNumber), DurakStack.LOWER, lowSlot)
     }
 
     private fun lowerSeatYD(beadNumber: Int): Float {
         fillProbes(probes)
-        return lowerSeatFor(beadNumber, probes, totalShiftD(probes)).yD
+        return lowerSeatFor(beadNumber, probes).yD
     }
 
     private fun movingProbeDividerYD(
         probeIndex: Int,
-        probes: ProbeBuffer,
-        totalShift: Float
+        probes: ProbeBuffer
     ): Float {
         val number = probes.number[probeIndex]
         val direction = probes.direction[probeIndex]
         val progress = probes.progress[probeIndex]
         val base = if (direction >= 0) {
-            computeUpperSlotYD(choosingUpperSlot(number), probes, totalShift)
+            computeUpperSlotYD(choosingUpperSlot(number), probes)
         } else {
-            computeLowerSlotYD(choosingLowerSlot(number), probes, totalShift)
+            computeLowerSlotYD(choosingLowerSlot(number), probes)
         }
-        val beadY = base + direction * progress * GAP_TO_DIAMETER_RATIO
+        // Same own-progress trajectory as a moving bead in the canvas:
+        // full travel is one bead diameter plus the open gap (2.4D), so a
+        // lifting separator never drifts with other in-flight beads.
+        val beadY = base + direction * progress * (1f + GAP_TO_DIAMETER_RATIO)
         return beadY - durakOffsetD(number)
     }
 
@@ -1299,7 +1294,6 @@ class TesbihPhysicsEngine {
         out.count = 0
         val t = currentTarget() ?: return
         fillProbes(probes)
-        val totalShift = totalShiftD(probes)
         for (number in DURAK_MARKER_NUMBERS) {
             if (!shouldShowDurakAfter(number)) continue
             val hasVisual = TesbihRoundModel.shouldShowDividerAfter(t, number)
@@ -1314,7 +1308,7 @@ class TesbihPhysicsEngine {
             val drop = durakDrops[number]
             when {
                 probeUp >= 0 -> {
-                    val y = movingProbeDividerYD(probeUp, probes, totalShift)
+                    val y = movingProbeDividerYD(probeUp, probes)
                     out.add(
                         beadNumber = number,
                         phase = DurakPhase.LIFTING,
@@ -1330,7 +1324,7 @@ class TesbihPhysicsEngine {
                 }
                 probeDown >= 0 -> {
                     val slot = lowestVisibleUpperSlot(probes)
-                    val y = waitingDurakYD(probes, totalShift)
+                    val y = waitingDurakYD(probes)
                     out.add(
                         beadNumber = number,
                         phase = DurakPhase.WAITING_UPPER,
@@ -1345,7 +1339,7 @@ class TesbihPhysicsEngine {
                     )
                 }
                 drop != null && !drop.settled -> {
-                    val seat = lowerSeatFor(number, probes, totalShift)
+                    val seat = lowerSeatFor(number, probes)
                     val fallProgress = if (drop.initialHeightD > 0f) {
                         (1f - drop.heightD / drop.initialHeightD).coerceIn(0f, 1f)
                     } else {
@@ -1368,7 +1362,7 @@ class TesbihPhysicsEngine {
                     // A settled separator fell onto and stayed on the lower
                     // stack; keep it there even when the cyclic seam wraps past
                     // the strand midpoint while forward counting.
-                    val seat = lowerSeatFor(number, probes, totalShift)
+                    val seat = lowerSeatFor(number, probes)
                     out.add(
                         beadNumber = number,
                         phase = DurakPhase.SEATED,
@@ -1383,7 +1377,7 @@ class TesbihPhysicsEngine {
                     )
                 }
                 else -> {
-                    val seat = chooseSeat(number, probes, totalShift)
+                    val seat = chooseSeat(number, probes)
                     out.add(
                         beadNumber = number,
                         phase = DurakPhase.SEATED,
