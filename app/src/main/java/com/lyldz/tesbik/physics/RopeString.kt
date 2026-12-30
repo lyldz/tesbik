@@ -99,8 +99,13 @@ class RopeString(
         const val BEND_STIFFNESS = 5000f
         const val BEND_DAMPING = 35f
 
-        /** Amplitude of the local lateral bow caused by a full vertical pull. */
-        const val VERTICAL_BEND_D = 0.55f
+        /**
+         * Amplitude of the local lateral bow caused by a full vertical pull.
+         * Softened from 0.55D to 0.32D so the local bow reads as a natural
+         * tension curve around the moving bead instead of a tight S/C kink
+         * that visually detaches the bead from the cord.
+         */
+        const val VERTICAL_BEND_D = 0.32f
 
         const val SETTLE_DEVIATION_D = 0.0005f
         const val SETTLE_VELOCITY_D = 0.01f
@@ -373,9 +378,12 @@ class RopeString(
         }
         val invSpan = (nodeCount - 1).toFloat()
         for (i in 0 until nodeCount) {
+            // Matches the derivative of the Catmull-Rom cubic used by the
+            // drawn cord: interior nodes use the central difference and the
+            // clamped end segments use half of the one-sided difference.
             val slope = when (i) {
-                0 -> (out.x[1] - out.x[0]) * invSpan
-                nodeCount - 1 -> (out.x[nodeCount - 1] - out.x[nodeCount - 2]) * invSpan
+                0 -> (out.x[1] - out.x[0]) * (0.5f * invSpan)
+                nodeCount - 1 -> (out.x[nodeCount - 1] - out.x[nodeCount - 2]) * (0.5f * invSpan)
                 else -> (out.x[i + 1] - out.x[i - 1]) * (0.5f * invSpan)
             }
             out.slope[i] = slope

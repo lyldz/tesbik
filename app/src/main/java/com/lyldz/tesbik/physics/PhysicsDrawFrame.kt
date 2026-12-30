@@ -24,6 +24,15 @@ class PhysicsDrawFrame internal constructor(
         internal set
     var dividerSnap: Float = 0f
         internal set
+    /**
+     * Uniform post-collision seating slide in bead-diameter units. Every
+     * strand item (both stacks, moving beads and separator seats) is shifted
+     * by this offset, which starts at ±1.0D on a landing and eases to zero so
+     * the new bead seats and the stacks advance by exactly one diameter
+     * without a visual jump or overlap.
+     */
+    var slideOffsetD: Float = 0f
+        internal set
 
     var inFlightCount: Int = 0
         internal set

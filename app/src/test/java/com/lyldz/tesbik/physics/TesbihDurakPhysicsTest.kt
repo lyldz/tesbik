@@ -346,6 +346,8 @@ class TesbihDurakPhysicsTest {
         )
         assertEquals(1, undoEvents.count { it.kind == PhysicsEventKind.COUNT_CHANGED && it.delta == -1 })
         assertEquals(32, engine.snapshot.counter)
+        // Let the 1.0D post-collision seating slide finish (no events).
+        stepUntil(engine, 0.30f) { false }
         val afterUndo = durak(engine, 33)!!
         assertEquals(DurakPhase.SEATED, afterUndo.phase)
         assertEquals(DurakStack.UPPER, afterUndo.stack)
