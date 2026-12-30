@@ -13,7 +13,7 @@ import kotlin.math.sqrt
 
 class BeadWearModelTest {
 
-    private val fiveMaterialSeeds = listOf(111L, 222L, 333L, 444L, 555L)
+    private val eightMaterialSeeds = listOf(111L, 222L, 333L, 444L, 555L, 666L, 777L, 888L)
 
     private fun stagesAt(lifetimeTotal: Long, seed: Long): IntArray =
         IntArray(99) { beadId ->
@@ -22,7 +22,7 @@ class BeadWearModelTest {
 
     @Test
     fun zeroLifetimeKeepsAll99BeadsCleanForEveryMaterialSeed() {
-        for (seed in fiveMaterialSeeds) {
+        for (seed in eightMaterialSeeds) {
             val stages = stagesAt(0L, seed)
             assertTrue("all 99 beads clean at 0", stages.all { it == 0 })
             for (beadId in 0 until 99) {
@@ -43,7 +43,7 @@ class BeadWearModelTest {
 
     @Test
     fun firstMarksTrickleInFrom100WithoutMassJump() {
-        for (seed in fiveMaterialSeeds) {
+        for (seed in eightMaterialSeeds) {
             for (beadId in 0 until 99) {
                 val threshold = BeadWearModel.firstMarkThreshold(seed, beadId)
                 assertTrue(
@@ -69,7 +69,7 @@ class BeadWearModelTest {
 
     @Test
     fun at1000AtLeast90PercentOf99BeadsHaveFirstMarkAcrossAllMaterials() {
-        for (seed in fiveMaterialSeeds) {
+        for (seed in eightMaterialSeeds) {
             val marked = stagesAt(1000L, seed).count { it >= 1 }
             assertTrue(
                 "seed $seed: $marked/99 beads should show a first mark at 1000 (>=90%)",
@@ -80,7 +80,7 @@ class BeadWearModelTest {
 
     @Test
     fun at1234EveryBeadHasStageAtLeastOne() {
-        for (seed in fiveMaterialSeeds) {
+        for (seed in eightMaterialSeeds) {
             val stages = stagesAt(1234L, seed)
             assertTrue(
                 "seed $seed: every bead must have >=1 mark at 1234, min=${stages.minOrNull()}",
@@ -91,7 +91,7 @@ class BeadWearModelTest {
 
     @Test
     fun laterStageThresholdsLandAround2468AndCapAt30() {
-        for (seed in fiveMaterialSeeds) {
+        for (seed in eightMaterialSeeds) {
             val at2468 = stagesAt(2468L, seed)
             assertTrue(
                 "seed $seed: every bead should be stage >=2 at 2468, min=${at2468.minOrNull()}",
@@ -136,29 +136,29 @@ class BeadWearModelTest {
     }
 
     @Test
-    fun perBeadWearIsDeterministicAndFiveSeedsDiffer() {
+    fun perBeadWearIsDeterministicAndEightSeedsDiffer() {
         val seedA = 424242L
         assertTrue(
             "same seed/bead/lifetime must be deterministic",
             stagesAt(1234L, seedA).contentEquals(stagesAt(1234L, seedA))
         )
-        val patterns = fiveMaterialSeeds.map { seed ->
+        val patterns = eightMaterialSeeds.map { seed ->
             (0 until 99).map { beadId ->
                 BeadWearModel.stageThreshold(seed, beadId, 1) to
                     BeadWearModel.stageThreshold(seed, beadId, 2)
             }
         }
         assertEquals(
-            "five seeds must produce five distinct wear patterns",
-            5,
+            "eight seeds must produce eight distinct wear patterns",
+            8,
             patterns.toSet().size
         )
-        val firstThresholds = fiveMaterialSeeds.map { seed ->
+        val firstThresholds = eightMaterialSeeds.map { seed ->
             BeadWearModel.firstMarkThreshold(seed, 0)
         }
         assertEquals(
             "seed must alter the first-mark timing",
-            5,
+            8,
             firstThresholds.toSet().size
         )
         // Beads within one strand also have different timing.
@@ -403,11 +403,11 @@ class BeadWearModelTest {
     }
 
     @Test
-    fun allFiveMaterialsHaveDistinctWearProfilesAndMotifs() {
+    fun allEightMaterialsHaveDistinctWearProfilesAndMotifs() {
         val profiles = BeadMaterial.values().map { wearProfileFor(it) }
-        assertEquals(5, profiles.size)
-        assertEquals(5, profiles.map { it.motif }.toSet().size)
-        assertEquals(5, profiles.map { it.summary }.toSet().size)
+        assertEquals(8, profiles.size)
+        assertEquals(8, profiles.map { it.motif }.toSet().size)
+        assertEquals(8, profiles.map { it.summary }.toSet().size)
         assertEquals(profiles.size, profiles.toSet().size)
         for (profile in profiles) {
             assertEquals(profile, wearProfileFor(profile.material))
@@ -456,6 +456,31 @@ class BeadWearModelTest {
         assertTrue(yesim.scratchWeight >= 0.5f)
         assertTrue(yesim.chipWeight > 0f)
         assertEquals(0f, yesim.flakeWeight, 0f)
+
+        val atesKehribar = wearProfileFor(BeadMaterial.ATES_KEHRIBAR)
+        assertEquals(WearMotif.FIRED_AMBER_FRACTURE, atesKehribar.motif)
+        assertTrue(atesKehribar.crackWeight >= 0.5f)
+        assertTrue(atesKehribar.scratchWeight > 0f)
+        assertTrue(atesKehribar.dullness >= 0.9f)
+        assertEquals(0f, atesKehribar.chipWeight, 0f)
+        assertEquals(0f, atesKehribar.flakeWeight, 0f)
+        assertEquals(0f, atesKehribar.peelWeight, 0f)
+
+        val firuze = wearProfileFor(BeadMaterial.FIRUZE)
+        assertEquals(WearMotif.TURQUOISE_DUST_EDGE, firuze.motif)
+        assertTrue(firuze.stainWeight >= 0.4f)
+        assertTrue(firuze.edgeWear >= 0.9f)
+        assertTrue(firuze.chipWeight > 0f)
+        assertEquals(0f, firuze.flakeWeight, 0f)
+        assertEquals(0f, firuze.peelWeight, 0f)
+
+        val abanoz = wearProfileFor(BeadMaterial.ABANOZ)
+        assertEquals(WearMotif.EBONY_TIGHT_SPLIT, abanoz.motif)
+        assertTrue(abanoz.crackWeight >= 0.5f)
+        assertTrue(abanoz.peelWeight > 0.1f)
+        assertEquals(0f, abanoz.chipWeight, 0f)
+        assertEquals(0f, abanoz.flakeWeight, 0f)
+        assertTrue(abanoz.dullness > kuka.dullness)
     }
 
     @Test

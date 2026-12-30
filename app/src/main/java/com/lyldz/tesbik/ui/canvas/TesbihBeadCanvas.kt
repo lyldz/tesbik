@@ -14,7 +14,6 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -27,9 +26,11 @@ import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.drawscope.rotate
+import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.unit.dp
 import androidx.compose.runtime.withFrameNanos
+import com.lyldz.tesbik.data.BeadCut
 import com.lyldz.tesbik.domain.BeadWearModel
 import com.lyldz.tesbik.domain.TesbihRoundModel
 import com.lyldz.tesbik.domain.WearMark
@@ -193,6 +194,7 @@ private class StrandRenderCache(
     // Reused geometry scratch paths for bead/imame drawing (no per-frame Path
     // allocation).
     val beadClipPath = Path()
+    val beadWearClipPath = Path()
     val beadBandPath = Path()
     val beadFinePath = Path()
     val beadWispPath = Path()
@@ -557,7 +559,6 @@ private class WearGeometry(
 )
 
 private class WearStyle(
-    val ovalPath: Path,
     val matteBrush: Brush,
     val patinaBrush: Brush,
     val edgeBrush: Brush,
@@ -578,6 +579,7 @@ private class WearFrame {
     var style: WearStyle? = null
     var r: Float = 0f
     var materialOrdinal: Int = 0
+    var beadCutOrdinal: Int = 0
     var seed: Long = 0L
     var algorithmVersion: Int = 1
     var currentStages: IntArray = EMPTY_STAGE_ARRAY
@@ -652,6 +654,7 @@ fun TesbihBeadCanvas(
     wearSeed: Long = 0L,
     wearAlgorithmVersion: Int = BeadWearModel.WEAR_ALGORITHM_VERSION,
     lightFromRight: Boolean = true,
+    beadCut: BeadCut = BeadCut.KURE,
 ) {
     val currentOnEvents by rememberUpdatedState(onPhysicsEvents)
     val latestWearSeed = rememberUpdatedState(wearSeed)
@@ -759,7 +762,13 @@ fun TesbihBeadCanvas(
                 lightSign = lightSign,
             )
             val materialOrdinal = palette.material.ordinal
-            val styleKey = wearStyleKey(r, materialOrdinal, wearProfile.motif.ordinal)
+            val beadCutOrdinal = beadCut.ordinal
+            val styleKey = wearStyleKey(
+                r = r,
+                materialOrdinal = materialOrdinal,
+                motifOrdinal = wearProfile.motif.ordinal,
+                beadCutOrdinal = beadCutOrdinal,
+            )
             val style = wearRenderCache.getStyle(styleKey) ?: buildWearStyle(r, wearProfile).also {
                 wearRenderCache.putStyle(styleKey, it)
             }
@@ -797,6 +806,7 @@ fun TesbihBeadCanvas(
                 wearFrame.r = r
                 wearFrame.profile = wearProfile
                 wearFrame.materialOrdinal = materialOrdinal
+                wearFrame.beadCutOrdinal = beadCutOrdinal
                 wearFrame.seed = latestWearSeed.value
                 wearFrame.algorithmVersion = latestWearAlgorithmVersion.value
                 wearFrame.currentStages = currentStages
@@ -814,6 +824,7 @@ fun TesbihBeadCanvas(
                     backdrop = backdrop,
                     lightSign = lightSign,
                     renderCache = renderCache,
+                    beadCut = beadCut,
                 )
             }
         }
@@ -824,11 +835,17 @@ fun TesbihBeadCanvas(
 // Visual wear: cached brushes/paths, deterministic marks, stage crossfade
 // ---------------------------------------------------------------------------
 
-private fun wearStyleKey(r: Float, materialOrdinal: Int, motifOrdinal: Int): Long =
+private fun wearStyleKey(
+    r: Float,
+    materialOrdinal: Int,
+    motifOrdinal: Int,
+    beadCutOrdinal: Int,
+): Long =
     mixWearKey(
         r.toRawBits().toLong(),
         materialOrdinal.toLong(),
         motifOrdinal.toLong(),
+        beadCutOrdinal.toLong(),
         0L,
         0L,
         0L,
@@ -841,6 +858,7 @@ private fun wearGeometryKey(
     beadId: Int,
     visibleStage: Int,
     algorithmVersion: Int,
+    beadCutOrdinal: Int,
 ): Long = mixWearKey(
     r.toRawBits().toLong(),
     materialOrdinal.toLong(),
@@ -848,9 +866,18 @@ private fun wearGeometryKey(
     beadId.toLong(),
     visibleStage.toLong(),
     algorithmVersion.toLong(),
+    beadCutOrdinal.toLong(),
 )
 
-private fun mixWearKey(a: Long, b: Long, c: Long, d: Long, e: Long, f: Long): Long {
+private fun mixWearKey(
+    a: Long,
+    b: Long,
+    c: Long,
+    d: Long,
+    e: Long,
+    f: Long,
+    g: Long,
+): Long {
     var h = -7046029254386353131L
     h = mixWearStep(h, a)
     h = mixWearStep(h, b)
@@ -858,6 +885,7 @@ private fun mixWearKey(a: Long, b: Long, c: Long, d: Long, e: Long, f: Long): Lo
     h = mixWearStep(h, d)
     h = mixWearStep(h, e)
     h = mixWearStep(h, f)
+    h = mixWearStep(h, g)
     return h
 }
 
@@ -869,7 +897,6 @@ private fun mixWearStep(h: Long, value: Long): Long {
 }
 
 private fun buildWearStyle(r: Float, profile: WearProfile): WearStyle {
-    val oval = Path().apply { addOval(Rect(-r, -r, r, r)) }
     val matteBrush = Brush.radialGradient(
         0.00f to profile.matteColor.copy(alpha = 0.55f),
         0.55f to profile.matteColor.copy(alpha = 0.45f),
@@ -895,7 +922,6 @@ private fun buildWearStyle(r: Float, profile: WearProfile): WearStyle {
         radius = r,
     )
     return WearStyle(
-        ovalPath = oval,
         matteBrush = matteBrush,
         patinaBrush = patinaBrush,
         edgeBrush = edgeBrush,
@@ -1028,7 +1054,10 @@ private fun DrawScope.drawBeadWear(
     overlayAlpha: Float,
     frame: WearFrame,
     renderCache: WearRenderCache,
+    drawCache: StrandRenderCache,
     lightSign: Float,
+    beadCut: BeadCut,
+    tiltDeg: Float,
 ) {
     val profile = frame.profile ?: return
     val style = frame.style ?: return
@@ -1046,6 +1075,7 @@ private fun DrawScope.drawBeadWear(
             beadId = beadId,
             visibleStage = visibleStage,
             algorithmVersion = frame.algorithmVersion,
+            beadCutOrdinal = frame.beadCutOrdinal,
         )
         var cached = renderCache.getGeometry(key)
         if (cached == null) {
@@ -1066,7 +1096,15 @@ private fun DrawScope.drawBeadWear(
     }
     val surface = (effectiveWear * alpha).coerceIn(0f, 1f)
     translate(left = cx, top = cy) {
-        clipPath(style.ovalPath) {
+        val shapePath = buildBeadCutPath(
+            path = drawCache.beadWearClipPath,
+            cx = 0f,
+            cy = 0f,
+            r = r,
+            cut = beadCut,
+            tiltDeg = tiltDeg,
+        )
+        clipPath(shapePath) {
             drawCircle(
                 brush = style.matteBrush,
                 radius = r,
@@ -1087,56 +1125,23 @@ private fun DrawScope.drawBeadWear(
                 alpha = (profile.edgeWear * 0.88f * surface).coerceIn(0f, 1f),
             )
             if (geometry != null) {
-                for (entry in geometry.entries) {
-                    val layerAlpha = alpha * if (entry.strong) 1f else 0.45f
-                    when (entry.layer) {
-                        WearLayer.STAIN -> drawPath(
-                            path = entry.path,
-                            color = profile.stainColor,
-                            alpha = (layerAlpha * 0.42f).coerceIn(0f, 1f),
-                        )
-                        WearLayer.PEEL -> drawPath(
-                            path = entry.path,
-                            color = profile.peelColor,
-                            alpha = (layerAlpha * 0.78f).coerceIn(0f, 1f),
-                        )
-                        WearLayer.FLAKE -> {
-                            drawPath(
-                                path = entry.path,
-                                color = profile.flakeColor,
-                                alpha = (layerAlpha * 0.80f).coerceIn(0f, 1f),
-                            )
-                            drawPath(
-                                path = entry.path,
-                                color = profile.edgeTint,
-                                alpha = (layerAlpha * 0.55f).coerceIn(0f, 1f),
-                                style = style.patchEdgeStroke,
-                            )
-                        }
-                        WearLayer.CRACK -> drawPath(
-                            path = entry.path,
-                            color = profile.crackColor,
-                            alpha = (layerAlpha * 0.80f).coerceIn(0f, 1f),
-                            style = style.crackStroke,
-                        )
-                        WearLayer.SCRATCH -> drawPath(
-                            path = entry.path,
-                            color = profile.scratchColor,
-                            alpha = (layerAlpha * 0.70f).coerceIn(0f, 1f),
-                            style = style.scratchStroke,
-                        )
-                        WearLayer.CHIP -> {
-                            drawPath(
-                                path = entry.path,
-                                color = profile.chipColor,
-                                alpha = (layerAlpha * 0.88f).coerceIn(0f, 1f),
-                            )
-                            drawPath(
-                                path = entry.path,
-                                color = profile.edgeTint,
-                                alpha = (layerAlpha * 0.62f).coerceIn(0f, 1f),
-                                style = style.patchEdgeStroke,
-                            )
+                if (beadCut == BeadCut.KURE) {
+                    drawWearGeometry(geometry, profile, style, alpha)
+                } else {
+                    // Wear marks are generated in the unit-circle frame:
+                    // compress the narrow axis and rotate the mark paths with
+                    // the bead silhouette, while the light wash above stays in
+                    // the global key-light frame.
+                    rotate(
+                        degrees = BeadCutGeometry.rotationDegrees(tiltDeg),
+                        pivot = Offset.Zero,
+                    ) {
+                        scale(
+                            scaleX = BeadCutGeometry.wearScaleX(beadCut),
+                            scaleY = 1f,
+                            pivot = Offset.Zero,
+                        ) {
+                            drawWearGeometry(geometry, profile, style, alpha)
                         }
                     }
                 }
@@ -1159,6 +1164,67 @@ private fun DrawScope.drawBeadWear(
     }
 }
 
+private fun DrawScope.drawWearGeometry(
+    geometry: WearGeometry,
+    profile: WearProfile,
+    style: WearStyle,
+    alpha: Float,
+) {
+    for (entry in geometry.entries) {
+        val layerAlpha = alpha * if (entry.strong) 1f else 0.45f
+        when (entry.layer) {
+            WearLayer.STAIN -> drawPath(
+                path = entry.path,
+                color = profile.stainColor,
+                alpha = (layerAlpha * 0.42f).coerceIn(0f, 1f),
+            )
+            WearLayer.PEEL -> drawPath(
+                path = entry.path,
+                color = profile.peelColor,
+                alpha = (layerAlpha * 0.78f).coerceIn(0f, 1f),
+            )
+            WearLayer.FLAKE -> {
+                drawPath(
+                    path = entry.path,
+                    color = profile.flakeColor,
+                    alpha = (layerAlpha * 0.80f).coerceIn(0f, 1f),
+                )
+                drawPath(
+                    path = entry.path,
+                    color = profile.edgeTint,
+                    alpha = (layerAlpha * 0.55f).coerceIn(0f, 1f),
+                    style = style.patchEdgeStroke,
+                )
+            }
+            WearLayer.CRACK -> drawPath(
+                path = entry.path,
+                color = profile.crackColor,
+                alpha = (layerAlpha * 0.80f).coerceIn(0f, 1f),
+                style = style.crackStroke,
+            )
+            WearLayer.SCRATCH -> drawPath(
+                path = entry.path,
+                color = profile.scratchColor,
+                alpha = (layerAlpha * 0.70f).coerceIn(0f, 1f),
+                style = style.scratchStroke,
+            )
+            WearLayer.CHIP -> {
+                drawPath(
+                    path = entry.path,
+                    color = profile.chipColor,
+                    alpha = (layerAlpha * 0.88f).coerceIn(0f, 1f),
+                )
+                drawPath(
+                    path = entry.path,
+                    color = profile.edgeTint,
+                    alpha = (layerAlpha * 0.62f).coerceIn(0f, 1f),
+                    style = style.patchEdgeStroke,
+                )
+            }
+        }
+    }
+}
+
 private fun DrawScope.drawBeadWithWear(
     cx: Float,
     cy: Float,
@@ -1171,18 +1237,26 @@ private fun DrawScope.drawBeadWithWear(
     drawCache: StrandRenderCache,
     depthShade: Float = 0f,
     lightSign: Float = 1f,
+    beadCut: BeadCut = BeadCut.KURE,
+    tiltDeg: Float = 0f,
 ) {
     val shade = depthShade.coerceIn(0f, 1f)
     val illumination = (1.10f - 0.45f * shade).coerceIn(0.80f, 1.10f)
     if (!frame.active) {
-        drawBeadBody(cx, cy, r, palette, bodySeed, 1f, illumination, lightSign, drawCache)
-        drawDepthShade(cx, cy, r, shade)
+        drawBeadBody(
+            cx, cy, r, palette, bodySeed, 1f, illumination, lightSign, drawCache,
+            beadCut = beadCut, tiltDeg = tiltDeg,
+        )
+        drawDepthShade(cx, cy, r, shade, beadCut, tiltDeg, drawCache)
         return
     }
     val profile = frame.profile
     if (profile == null) {
-        drawBeadBody(cx, cy, r, palette, bodySeed, 1f, illumination, lightSign, drawCache)
-        drawDepthShade(cx, cy, r, shade)
+        drawBeadBody(
+            cx, cy, r, palette, bodySeed, 1f, illumination, lightSign, drawCache,
+            beadCut = beadCut, tiltDeg = tiltDeg,
+        )
+        drawDepthShade(cx, cy, r, shade, beadCut, tiltDeg, drawCache)
         return
     }
     // Each bead uses its own permanent stage, so beads on screen never share
@@ -1218,7 +1292,10 @@ private fun DrawScope.drawBeadWithWear(
     }
     val glossFactor = (1f - profile.dullness * displayEffective * 0.95f)
         .coerceIn(0.05f, 1f)
-    drawBeadBody(cx, cy, r, palette, bodySeed, glossFactor, illumination, lightSign, drawCache)
+    drawBeadBody(
+        cx, cy, r, palette, bodySeed, glossFactor, illumination, lightSign, drawCache,
+        beadCut = beadCut, tiltDeg = tiltDeg,
+    )
 
     if (previousStage > 0 && changingStage && frame.crossfade < 1f) {
         drawBeadWear(
@@ -1232,7 +1309,10 @@ private fun DrawScope.drawBeadWithWear(
             overlayAlpha = 1f - frame.crossfade,
             frame = frame,
             renderCache = renderCache,
+            drawCache = drawCache,
             lightSign = lightSign,
+            beadCut = beadCut,
+            tiltDeg = tiltDeg,
         )
     }
     if (currentStage > 0) {
@@ -1247,19 +1327,45 @@ private fun DrawScope.drawBeadWithWear(
             overlayAlpha = if (changingStage) frame.crossfade else 1f,
             frame = frame,
             renderCache = renderCache,
+            drawCache = drawCache,
             lightSign = lightSign,
+            beadCut = beadCut,
+            tiltDeg = tiltDeg,
         )
     }
-    drawDepthShade(cx, cy, r, shade)
+    drawDepthShade(cx, cy, r, shade, beadCut, tiltDeg, drawCache)
 }
 
-private fun DrawScope.drawDepthShade(cx: Float, cy: Float, r: Float, shade: Float) {
+private fun DrawScope.drawDepthShade(
+    cx: Float,
+    cy: Float,
+    r: Float,
+    shade: Float,
+    beadCut: BeadCut,
+    tiltDeg: Float,
+    drawCache: StrandRenderCache,
+) {
     if (shade <= 0.004f) return
-    drawCircle(
-        color = Color.Black.copy(alpha = shade.coerceIn(0f, 1f)),
-        radius = r,
-        center = Offset(cx, cy),
-    )
+    if (beadCut == BeadCut.KURE) {
+        drawCircle(
+            color = Color.Black.copy(alpha = shade.coerceIn(0f, 1f)),
+            radius = r,
+            center = Offset(cx, cy),
+        )
+    } else {
+        val shapePath = buildBeadCutPath(
+            path = drawCache.beadClipPath,
+            cx = cx,
+            cy = cy,
+            r = r,
+            cut = beadCut,
+            tiltDeg = tiltDeg,
+        )
+        drawPath(
+            path = shapePath,
+            color = Color.Black.copy(alpha = shade.coerceIn(0f, 1f)),
+        )
+    }
 }
 
 private fun DrawScope.drawStrand(
@@ -1272,6 +1378,7 @@ private fun DrawScope.drawStrand(
     backdrop: StrandBackdrop,
     lightSign: Float,
     renderCache: StrandRenderCache,
+    beadCut: BeadCut,
 ) {
     val w = size.width
     val h = size.height
@@ -1776,6 +1883,7 @@ private fun DrawScope.drawStrand(
             wearRenderCache = wearRenderCache,
             renderCache = cache,
             lightSign = lightSign,
+            beadCut = beadCut,
         )
     }
     for (idx in 0 until cache.movingCount) {
@@ -1795,6 +1903,7 @@ private fun DrawScope.drawStrand(
             wearRenderCache = wearRenderCache,
             renderCache = cache,
             lightSign = lightSign,
+            beadCut = beadCut,
         )
     }
 
@@ -1877,6 +1986,7 @@ private fun DrawScope.drawStrandItem(
     wearRenderCache: WearRenderCache,
     renderCache: StrandRenderCache,
     lightSign: Float,
+    beadCut: BeadCut = BeadCut.KURE,
 ) {
     val depthShade = depthShadeFor(y, height, gapCenterY)
     if (kind == ITEM_KIND_IMAME) {
@@ -1885,8 +1995,8 @@ private fun DrawScope.drawStrandItem(
             drawImame(x, y, d, palette, depthShade, lightSign, renderCache)
         }
     } else {
-        // Spheres keep the global key-light direction; their curve position
-        // and local slope drive the thread-hole poles around them.
+        // The global key-light direction is kept for every cut; only the
+        // non-sphere silhouettes and their wear marks follow the local slope.
         drawBeadWithWear(
             cx = x,
             cy = y,
@@ -1899,6 +2009,8 @@ private fun DrawScope.drawStrandItem(
             drawCache = renderCache,
             depthShade = depthShade,
             lightSign = lightSign,
+            beadCut = beadCut,
+            tiltDeg = tiltDeg,
         )
     }
 }
@@ -2199,6 +2311,8 @@ private fun DrawScope.drawBeadBody(
     illumination: Float = 1f,
     lightSign: Float = 1f,
     drawCache: StrandRenderCache,
+    beadCut: BeadCut = BeadCut.KURE,
+    tiltDeg: Float = 0f,
 ) {
     val spec = (palette.specularStrength * glossFactor * illumination).coerceIn(0f, 1f)
     val rTone = hash01(seed, 11)
@@ -2206,12 +2320,16 @@ private fun DrawScope.drawBeadBody(
     val rVeinB = hash01(seed, 37)
     val rVeinC = hash01(seed, 53)
     val rVeinD = hash01(seed, 71)
-    val oval = drawCache.beadClipPath.also {
-        it.reset()
-        it.addOval(Rect(cx - r, cy - r, cx + r, cy + r))
-    }
+    val shape = buildBeadCutPath(
+        path = drawCache.beadClipPath,
+        cx = cx,
+        cy = cy,
+        r = r,
+        cut = beadCut,
+        tiltDeg = tiltDeg,
+    )
 
-    clipPath(oval) {
+    clipPath(shape) {
         // 1) deep body: multi-stop radial gradient with key light from the
         //    right/upper-right (mirrored in left-hand mode).
         drawCircle(

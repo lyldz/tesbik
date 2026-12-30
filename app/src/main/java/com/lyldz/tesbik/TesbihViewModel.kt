@@ -6,6 +6,7 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.lyldz.tesbik.audio.TesbihSoundEngine
 import com.lyldz.tesbik.data.AcceptedCountUpdate
+import com.lyldz.tesbik.data.BeadCut
 import com.lyldz.tesbik.data.BeadMaterial
 import com.lyldz.tesbik.data.SeriesMode
 import com.lyldz.tesbik.data.TesbihPreferences
@@ -137,6 +138,7 @@ class TesbihViewModel(application: Application) : AndroidViewModel(application) 
             dailyTotal = dailyTotal,
             seriesMode = stored.seriesMode,
             material = stored.material,
+            beadCut = stored.beadCut,
             soundEnabled = stored.soundEnabled,
             hapticsEnabled = stored.hapticsEnabled,
             leftHandMode = stored.leftHandMode,
@@ -387,6 +389,11 @@ class TesbihViewModel(application: Application) : AndroidViewModel(application) 
 
     fun setMaterial(material: BeadMaterial) {
         _uiState.update { state -> state.copy(material = material) }
+        persist()
+    }
+
+    fun setBeadCut(cut: BeadCut) {
+        _uiState.update { state -> state.copy(beadCut = cut) }
         persist()
     }
 

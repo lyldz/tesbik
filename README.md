@@ -11,11 +11,12 @@ Yeni etiketli sürümlerde APK ile birlikte `app-release.apk.sha256` doğrulama 
 ## Özellikler
 
 - Fizik tabanlı 3B tesbih: ağırlıklı boncuklar, merkez ip ve doğal hareket
-- 5 malzeme teması: Sıkma Kehribar, Doğal İnci, Oltu Taşı, Kuka Ağacı, Zümrüt Yeşim
+- 8 malzeme teması: Sıkma Kehribar, Doğal İnci, Oltu Taşı, Kuka Ağacı, Zümrüt Yeşim, Ateş Kehribar, Firuze, Abanoz Ağacı
+- 3 tane kesimi: Küre, Arpa Kesim, Kapsül (Beyzi) Kesim
 - 33 / 99 / 100 modları; 100 modunda 33 / 66 / 99 durak halkaları
 - 6 hazır zikir (Estağfirullah, Sübhanallah, Elhamdülillah, Allahu Ekber, Salavat, Lâ ilâhe illallah) ve özel zikir ekleme/silme
 - Arapça hat (varsayılan açık, ayarlardan kapatılabilir)
-- 5 malzeme + durak için CC0 gerçek kayıt tabanlı tık-tak sesler ve titreşim geri bildirimi
+- 8 malzeme + durak için CC0 gerçek kayıt tabanlı tık-tak sesler (yeni 3 malzeme mevcut CC0 kliplerini paylaşır) ve titreşim geri bildirimi
 - Hedef tamamlanınca durak titreşimiyle yeni tura geçiş ve günlük toplam
 - Tamamen çevrimdışı çalışma
 

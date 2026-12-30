@@ -227,32 +227,33 @@ class TesbihSoundEngine(context: Context? = null) {
         return null
     }
 
-    private fun beadResources(material: BeadMaterial): IntArray = when (material) {
-        BeadMaterial.KEHRIBAR -> intArrayOf(
+    private fun beadResources(material: BeadMaterial): IntArray =
+        when (BeadSoundCatalog.familyFor(material)) {
+        BeadSoundFamily.KEHRIBAR -> intArrayOf(
             R.raw.bead_kehribar_0, R.raw.bead_kehribar_1,
             R.raw.bead_kehribar_2, R.raw.bead_kehribar_3,
             R.raw.bead_kehribar_4, R.raw.bead_kehribar_5,
             R.raw.bead_kehribar_6, R.raw.bead_kehribar_7
         )
-        BeadMaterial.INCI -> intArrayOf(
+        BeadSoundFamily.INCI -> intArrayOf(
             R.raw.bead_inci_0, R.raw.bead_inci_1,
             R.raw.bead_inci_2, R.raw.bead_inci_3,
             R.raw.bead_inci_4, R.raw.bead_inci_5,
             R.raw.bead_inci_6, R.raw.bead_inci_7
         )
-        BeadMaterial.OLTU -> intArrayOf(
+        BeadSoundFamily.OLTU -> intArrayOf(
             R.raw.bead_oltu_0, R.raw.bead_oltu_1,
             R.raw.bead_oltu_2, R.raw.bead_oltu_3,
             R.raw.bead_oltu_4, R.raw.bead_oltu_5,
             R.raw.bead_oltu_6, R.raw.bead_oltu_7
         )
-        BeadMaterial.KUKA -> intArrayOf(
+        BeadSoundFamily.KUKA -> intArrayOf(
             R.raw.bead_kuka_0, R.raw.bead_kuka_1,
             R.raw.bead_kuka_2, R.raw.bead_kuka_3,
             R.raw.bead_kuka_4, R.raw.bead_kuka_5,
             R.raw.bead_kuka_6, R.raw.bead_kuka_7
         )
-        BeadMaterial.YESIM -> intArrayOf(
+        BeadSoundFamily.YESIM -> intArrayOf(
             R.raw.bead_yesim_0, R.raw.bead_yesim_1,
             R.raw.bead_yesim_2, R.raw.bead_yesim_3,
             R.raw.bead_yesim_4, R.raw.bead_yesim_5,

@@ -2,6 +2,8 @@
 
 Tesbik v0.3.0, sentetik seslerin yerine **gerçek CC0 kayıtlarından** üretilen 43 mono OGG klibi kullanır. 5 malzeme (Kuka, Kehribar, İnci, Oltu, Yeşim) için 8'er tekil darbe, durak/tur geçişi için 3 klip `app/src/main/res/raw/` altında yer alır.
 
+Yeni malzemeler mevcut CC0 setlerini paylaşır; `res/raw/` altına yeni dosya eklenmez: **Ateş Kehribar** `bead_kehribar_*`, **Firuze** doğal taş tınısına en yakın `bead_yesim_*`, **Abanoz Ağacı** ise `bead_kuka_*` kliplerini kullanır.
+
 > **Önemli not:** Bu kaynaklar, uygulamanın ses paletini denemek için seçilmiş **gerçek CC0 Foley / malzeme yer tutucularıdır**; birebir tesbih boncuğu kaydı değildir. Daha sonra istenirse aynı dosya adlarıyla gerçek tesbih kayıtları (ör. kendi çektiğiniz boncuk videoları/sesleri) ile değiştirilebilir. Ham Freesound önizleme dosyaları telif/lisans takibi için repoya **eklenmemiştir**; yalnızca işlenmiş 43 OGG klip repodadır.
 
 ## Kaynak Doğrulaması

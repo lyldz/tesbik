@@ -179,17 +179,37 @@ class BeadSampleSelectorTest {
     @Test
     fun all43RawOggClipsExistAreNotEmptyAndHaveOggHeader() {
         val rawDir = findRawDir()
+        assertEquals(
+            "Ateş Kehribar must share the kehribar CC0 clips",
+            "kehribar",
+            BeadSoundCatalog.familyFor(BeadMaterial.ATES_KEHRIBAR).key
+        )
+        assertEquals(
+            "Firuze must use the natural-stone yeşim CC0 clips",
+            "yesim",
+            BeadSoundCatalog.familyFor(BeadMaterial.FIRUZE).key
+        )
+        assertEquals(
+            "Abanoz must share the kuka wood CC0 clips",
+            "kuka",
+            BeadSoundCatalog.familyFor(BeadMaterial.ABANOZ).key
+        )
         val expected = buildList {
             for (material in BeadMaterial.values()) {
-                val key = material.name.lowercase()
+                val key = BeadSoundCatalog.familyFor(material).key
                 repeat(beadClipCount) { index -> add("bead_${key}_$index.ogg") }
             }
             repeat(durakClipCount) { index -> add("durak_hit_$index.ogg") }
-        }
+        }.toSet()
         assertEquals(43, expected.size)
+        assertEquals(
+            "catalog must describe the exact 43 existing raw clips",
+            expected,
+            BeadSoundCatalog.rawClipNames().toSet()
+        )
         val actual = rawDir.listFiles { file -> file.isFile && file.name.endsWith(".ogg") }
             ?.map { it.name }?.toSet().orEmpty()
-        assertEquals("unexpected raw ogg files: $actual", expected.toSet(), actual)
+        assertEquals("unexpected raw ogg files: $actual", expected, actual)
         for (name in expected) {
             val file = File(rawDir, name)
             assertTrue("missing $name", file.isFile)

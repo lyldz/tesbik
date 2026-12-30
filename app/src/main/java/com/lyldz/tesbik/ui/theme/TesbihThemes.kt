@@ -14,7 +14,6 @@ import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
@@ -23,9 +22,11 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
+import com.lyldz.tesbik.data.BeadCut
 import com.lyldz.tesbik.data.BeadMaterial
 import com.lyldz.tesbik.domain.WearMarkWeights
 import com.lyldz.tesbik.domain.WearMotif
+import com.lyldz.tesbik.ui.canvas.buildBeadCutPath
 import kotlin.math.min
 
 /**
@@ -288,6 +289,130 @@ private val YesimPalette = TesbihPalette(
     atmosphereGlow = Color(0xFFB8E6C9),
 )
 
+// 6) Ateş Kehribar — deep translucent burgundy/red amber on a wine-dark backdrop.
+private val AtesKehribarPalette = TesbihPalette(
+    material = BeadMaterial.ATES_KEHRIBAR,
+    backgroundTop = Color(0xFF221013),
+    background = Color(0xFF180B0D),
+    backgroundBottom = Color(0xFF0E0507),
+    surface = Color(0xFF261416),
+    surfaceRaised = Color(0xFF331B1E),
+    outline = Color(0xFF623A3C),
+    outlineStrong = Color(0xFF956466),
+    textPrimary = Color(0xFFFCEEE8),
+    textSecondary = Color(0xFFE5C9C0),
+    accent = Color(0xFFF6A46F),
+    onAccent = Color(0xFF1F0C04),
+    danger = Color(0xFFFFA08F),
+    beadSpecular = Color(0xFFFFF1E0),
+    beadHighlight = Color(0xFFF06A46),
+    beadLight = Color(0xFFCC3A30),
+    beadMid = Color(0xFF982126),
+    beadCore = Color(0xFF64131B),
+    beadDeep = Color(0xFF380911),
+    beadRim = Color(0xFFF78366),
+    beadShadow = Color(0xFF1C0409),
+    beadVein = Color(0xFF3C0A11),
+    beadVeinLight = Color(0xFFE57A64),
+    beadToneWarm = Color(0xFFF49C75),
+    beadToneCool = Color(0xFF4B131B),
+    veinStrength = 0.86f,
+    specularStrength = 1f,
+    threadBase = Color(0xFFD0905F),
+    threadHighlight = Color(0xFFFFE3C2),
+    threadShadow = Color(0xFF64331F),
+    durakDark = Color(0xFF713F1B),
+    durakBase = Color(0xFFC48A4C),
+    durakLight = Color(0xFFF7D3A0),
+    durakGroove = Color(0xFF40230D),
+    scrim = Color(0xFF060203),
+    atmosphereShadow = Color(0xFF050202),
+    atmosphereGlow = Color(0xFFFF7750),
+)
+
+// 7) Firuze — matte-semi-gloss veined turquoise on a deep teal-slate backdrop.
+private val FiruzePalette = TesbihPalette(
+    material = BeadMaterial.FIRUZE,
+    backgroundTop = Color(0xFF0E1D1F),
+    background = Color(0xFF091315),
+    backgroundBottom = Color(0xFF050C0E),
+    surface = Color(0xFF102123),
+    surfaceRaised = Color(0xFF172D2F),
+    outline = Color(0xFF396062),
+    outlineStrong = Color(0xFF5F9192),
+    textPrimary = Color(0xFFF1FBFA),
+    textSecondary = Color(0xFFC8E3E0),
+    accent = Color(0xFF72E1D4),
+    onAccent = Color(0xFF06211E),
+    danger = Color(0xFFFFA3A0),
+    beadSpecular = Color(0xFFE7FFF9),
+    beadHighlight = Color(0xFF66DAD0),
+    beadLight = Color(0xFF31ABA5),
+    beadMid = Color(0xFF1B7E80),
+    beadCore = Color(0xFF10575D),
+    beadDeep = Color(0xFF07323A),
+    beadRim = Color(0xFF86E7DE),
+    beadShadow = Color(0xFF021A1F),
+    beadVein = Color(0xFF0B3B41),
+    beadVeinLight = Color(0xFFA1EDE5),
+    beadToneWarm = Color(0xFF8FD9CC),
+    beadToneCool = Color(0xFF0C3E45),
+    veinStrength = 1.12f,
+    specularStrength = 0.56f,
+    threadBase = Color(0xFF8FB8B3),
+    threadHighlight = Color(0xFFE8FFFC),
+    threadShadow = Color(0xFF3C5F5C),
+    durakDark = Color(0xFF4C5E60),
+    durakBase = Color(0xFFA2BCBC),
+    durakLight = Color(0xFFEAFBF9),
+    durakGroove = Color(0xFF2B3C3E),
+    scrim = Color(0xFF020607),
+    atmosphereShadow = Color(0xFF020607),
+    atmosphereGlow = Color(0xFF80E3D8),
+)
+
+// 8) Abanoz Ağacı — near-black matte ebony wood on a warm charcoal backdrop;
+//    clearly darker and less glossy than Kuka.
+private val AbanozPalette = TesbihPalette(
+    material = BeadMaterial.ABANOZ,
+    backgroundTop = Color(0xFF171413),
+    background = Color(0xFF100E0D),
+    backgroundBottom = Color(0xFF080706),
+    surface = Color(0xFF1B1715),
+    surfaceRaised = Color(0xFF25201D),
+    outline = Color(0xFF4E453F),
+    outlineStrong = Color(0xFF7E7065),
+    textPrimary = Color(0xFFF5F0EA),
+    textSecondary = Color(0xFFD8CEC4),
+    accent = Color(0xFFC9A36D),
+    onAccent = Color(0xFF171007),
+    danger = Color(0xFFFFA08E),
+    beadSpecular = Color(0xFFCBBFAE),
+    beadHighlight = Color(0xFF6E5A49),
+    beadLight = Color(0xFF4B3A2E),
+    beadMid = Color(0xFF30251E),
+    beadCore = Color(0xFF1E1713),
+    beadDeep = Color(0xFF100C0A),
+    beadRim = Color(0xFF7D6855),
+    beadShadow = Color(0xFF050403),
+    beadVein = Color(0xFF140F0C),
+    beadVeinLight = Color(0xFF6E5645),
+    beadToneWarm = Color(0xFF6D5441),
+    beadToneCool = Color(0xFF1B1411),
+    veinStrength = 1.38f,
+    specularStrength = 0.28f,
+    threadBase = Color(0xFFA88B6A),
+    threadHighlight = Color(0xFFEBD9BD),
+    threadShadow = Color(0xFF4A3A2A),
+    durakDark = Color(0xFF5C482F),
+    durakBase = Color(0xFFAA8D60),
+    durakLight = Color(0xFFE6D1A8),
+    durakGroove = Color(0xFF362817),
+    scrim = Color(0xFF030202),
+    atmosphereShadow = Color(0xFF030202),
+    atmosphereGlow = Color(0xFFC8A87D),
+)
+
 /** Returns the immutable palette for [material]. */
 fun paletteFor(material: BeadMaterial): TesbihPalette = when (material) {
     BeadMaterial.KEHRIBAR -> KehribarPalette
@@ -295,6 +420,9 @@ fun paletteFor(material: BeadMaterial): TesbihPalette = when (material) {
     BeadMaterial.OLTU -> OltuPalette
     BeadMaterial.KUKA -> KukaPalette
     BeadMaterial.YESIM -> YesimPalette
+    BeadMaterial.ATES_KEHRIBAR -> AtesKehribarPalette
+    BeadMaterial.FIRUZE -> FiruzePalette
+    BeadMaterial.ABANOZ -> AbanozPalette
 }
 
 /**
@@ -480,6 +608,90 @@ private val YesimWearProfile = WearProfile(
     summary = "İğne çizikler ve ağsı çizik deseni, küçük çentikler, yağlı-parlak görüntü kaybı, kenarlarda hafif beyazlama.",
 )
 
+// 6) Ateş Kehribar: deep fracture cracks and gloss loss, matte dark-red dust
+//    patches and darkened rim; no chipping, flaking or peeling.
+private val AtesKehribarWearProfile = WearProfile(
+    material = BeadMaterial.ATES_KEHRIBAR,
+    motif = WearMotif.FIRED_AMBER_FRACTURE,
+    dullness = 0.94f,
+    darken = 0.58f,
+    colorShift = 0.55f,
+    edgeWear = 0.64f,
+    scratchWeight = 0.20f,
+    chipWeight = 0f,
+    flakeWeight = 0f,
+    peelWeight = 0f,
+    crackWeight = 0.62f,
+    stainWeight = 0.18f,
+    matteColor = Color(0xFFA85A4C),
+    patinaColor = Color(0xFF7A2428),
+    deepenColor = Color(0xFF3A0A10),
+    edgeTint = Color(0xFF9A3A32),
+    scratchColor = Color(0xFFF2A789),
+    crackColor = Color(0xFF1A0408),
+    chipColor = Color(0xFF4E1418),
+    flakeColor = Color(0xFFE0A08A),
+    peelColor = Color(0xFF7A2A2A),
+    stainColor = Color(0xFF5A1518),
+    summary = "Derin çatlaklar ve parlaklık kaybı, yüzeyde mat kırmızı-kahve lekeler ve kenarlarda koyulaşma; dökülme ve çentik yok.",
+)
+
+// 7) Firuze: matte dust/stain build-up and the strongest edge abrasion with
+//    small rim nicks and faint surface scuffs, losing its semi-gloss sheen.
+private val FiruzeWearProfile = WearProfile(
+    material = BeadMaterial.FIRUZE,
+    motif = WearMotif.TURQUOISE_DUST_EDGE,
+    dullness = 0.90f,
+    darken = 0.20f,
+    colorShift = 0.55f,
+    edgeWear = 1.0f,
+    scratchWeight = 0.28f,
+    chipWeight = 0.10f,
+    flakeWeight = 0f,
+    peelWeight = 0f,
+    crackWeight = 0.08f,
+    stainWeight = 0.54f,
+    matteColor = Color(0xFF7FA8A0),
+    patinaColor = Color(0xFF4E827E),
+    deepenColor = Color(0xFF0A343A),
+    edgeTint = Color(0xFFB8DCD5),
+    scratchColor = Color(0xFFD8F5EF),
+    crackColor = Color(0xFF062B31),
+    chipColor = Color(0xFF124E54),
+    flakeColor = Color(0xFFA8D9D2),
+    peelColor = Color(0xFF2A6A6C),
+    stainColor = Color(0xFF6E9A92),
+    summary = "Mat-toz birikimi, kenarlarda aşınma ve küçük çentikler, yüzeyde soluk turkuaz lekeler, hafif parlaklık kaybı.",
+)
+
+// 8) Abanoz Ağacı: tight longitudinal splits/opened grain, mat dark peeling
+//    patches and friction marks; no chipping or flaking.
+private val AbanozWearProfile = WearProfile(
+    material = BeadMaterial.ABANOZ,
+    motif = WearMotif.EBONY_TIGHT_SPLIT,
+    dullness = 0.96f,
+    darken = 0.42f,
+    colorShift = 0.38f,
+    edgeWear = 0.46f,
+    scratchWeight = 0.16f,
+    chipWeight = 0f,
+    flakeWeight = 0f,
+    peelWeight = 0.20f,
+    crackWeight = 0.56f,
+    stainWeight = 0.08f,
+    matteColor = Color(0xFF77665A),
+    patinaColor = Color(0xFF4D3B2F),
+    deepenColor = Color(0xFF17110D),
+    edgeTint = Color(0xFF8A735E),
+    scratchColor = Color(0xFF2A1D14),
+    crackColor = Color(0xFF0C0705),
+    chipColor = Color(0xFF2E2118),
+    flakeColor = Color(0xFF9E846A),
+    peelColor = Color(0xFF5E4938),
+    stainColor = Color(0xFF3E2D21),
+    summary = "Sıkı ahşap yarılmaları, ince damar açılmaları, mat koyu soyulma ve sürtünme izleri; çentik ve dökülme yok.",
+)
+
 /** Returns the explicit wear recipe for [material]. */
 fun wearProfileFor(material: BeadMaterial): WearProfile = when (material) {
     BeadMaterial.KEHRIBAR -> KehribarWearProfile
@@ -487,6 +699,9 @@ fun wearProfileFor(material: BeadMaterial): WearProfile = when (material) {
     BeadMaterial.OLTU -> OltuWearProfile
     BeadMaterial.KUKA -> KukaWearProfile
     BeadMaterial.YESIM -> YesimWearProfile
+    BeadMaterial.ATES_KEHRIBAR -> AtesKehribarWearProfile
+    BeadMaterial.FIRUZE -> FiruzeWearProfile
+    BeadMaterial.ABANOZ -> AbanozWearProfile
 }
 
 /** Ordered material list used by the settings sheet. */
@@ -496,6 +711,9 @@ val TesbihMaterialOrder: List<BeadMaterial> = listOf(
     BeadMaterial.OLTU,
     BeadMaterial.KUKA,
     BeadMaterial.YESIM,
+    BeadMaterial.ATES_KEHRIBAR,
+    BeadMaterial.FIRUZE,
+    BeadMaterial.ABANOZ,
 )
 
 val LocalTesbihPalette = compositionLocalOf { KehribarPalette }
@@ -598,6 +816,7 @@ private fun readReducedMotion(context: Context): Boolean {
 fun TesbihBeadSwatch(
     material: BeadMaterial,
     modifier: Modifier = Modifier,
+    beadCut: BeadCut = BeadCut.KURE,
 ) {
     val palette = remember(material) { paletteFor(material) }
     Canvas(modifier = modifier) {
@@ -619,8 +838,15 @@ fun TesbihBeadSwatch(
             radius = r * 1.28f,
             center = Offset(cx + r * 0.12f, cy + r * 0.20f),
         )
-        val oval = Path().apply { addOval(Rect(cx - r, cy - r, cx + r, cy + r)) }
-        clipPath(oval) {
+        val shape = buildBeadCutPath(
+            path = Path(),
+            cx = cx,
+            cy = cy,
+            r = r,
+            cut = beadCut,
+            tiltDeg = 0f,
+        )
+        clipPath(shape) {
             drawCircle(
                 brush = Brush.radialGradient(
                     0.00f to palette.beadHighlight,
