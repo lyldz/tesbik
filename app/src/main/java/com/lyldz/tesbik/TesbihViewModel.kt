@@ -13,6 +13,8 @@ import com.lyldz.tesbik.data.TesbihPresets
 import com.lyldz.tesbik.data.TesbihStoredState
 import com.lyldz.tesbik.data.TesbihUiState
 import com.lyldz.tesbik.data.ZikirItem
+import com.lyldz.tesbik.data.planSeriesModeTransition
+import com.lyldz.tesbik.data.resolveSeriesModeTarget
 import com.lyldz.tesbik.domain.LaunchMaterialQueue
 import com.lyldz.tesbik.domain.TesbihRoundModel
 import com.lyldz.tesbik.haptics.TesbihHapticsEngine
@@ -363,6 +365,13 @@ class TesbihViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun setSeriesMode(mode: SeriesMode) {
+        val current = _uiState.value
+        val transition = planSeriesModeTransition(
+            currentMode = current.seriesMode,
+            currentTarget = activeTarget,
+            activeZikir = current.activeZikir,
+            newMode = mode
+        ) ?: return
         _uiState.update { state ->
             state.copy(
                 seriesMode = mode,
@@ -370,9 +379,9 @@ class TesbihViewModel(application: Application) : AndroidViewModel(application) 
                 completedRounds = 0
             )
         }
-        activeTarget = mode.target
+        activeTarget = transition.target
         pendingLaunchMaterials.clear()
-        physicsEngine.configure(0, 0, mode.target)
+        physicsEngine.configure(0, 0, transition.target)
         persist()
     }
 
@@ -446,10 +455,6 @@ class TesbihViewModel(application: Application) : AndroidViewModel(application) 
      * though the generic series chips only expose 33/99/100/Serbest.
      */
     private fun resolveTarget(zikir: ZikirItem, mode: SeriesMode): Int? {
-        return when {
-            mode != SeriesMode.SERBEST -> mode.target
-            zikir.isCustom -> zikir.defaultTarget?.takeIf { it > 0 }
-            else -> null
-        }
+        return resolveSeriesModeTarget(zikir, mode)
     }
 }
