@@ -1,11 +1,13 @@
 package com.lyldz.tesbik
 
 import android.os.Bundle
+import android.view.KeyEvent
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.viewModels
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
@@ -14,9 +16,11 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
@@ -25,16 +29,25 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
-import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.lyldz.tesbik.data.BeadCut
+import com.lyldz.tesbik.data.HapticsLevel
 import com.lyldz.tesbik.data.TesbihUiState
+import com.lyldz.tesbik.input.KEY_ACTION_DOWN
+import com.lyldz.tesbik.input.KEY_ACTION_UP
+import com.lyldz.tesbik.input.VolumeKeyAdvanceSession
+import com.lyldz.tesbik.input.VolumeKeyDecision
+import com.lyldz.tesbik.input.VolumeKeyGateState
+import com.lyldz.tesbik.input.canCaptureVolumeKey
+import com.lyldz.tesbik.input.isVolumeKeyCode
 import com.lyldz.tesbik.physics.PhysicsEvent
 import com.lyldz.tesbik.ui.canvas.BEAD_DIAMETER_SCREEN_FRACTION
 import com.lyldz.tesbik.ui.canvas.BEAD_HEIGHT_SCREEN_FRACTION
@@ -42,14 +55,105 @@ import com.lyldz.tesbik.ui.canvas.BEAD_STEP_TRAVEL_RATIO
 import com.lyldz.tesbik.ui.canvas.TesbihBeadCanvas
 import com.lyldz.tesbik.ui.canvas.tesbihGestures
 import com.lyldz.tesbik.ui.components.LeftControlPane
+import com.lyldz.tesbik.ui.components.ResetConfirmDialog
 import com.lyldz.tesbik.ui.components.TesbihSettingsSheet
 import com.lyldz.tesbik.ui.components.TesbihZikirSheet
+import com.lyldz.tesbik.ui.shouldKeepScreenOn
 import com.lyldz.tesbik.ui.theme.TesbihPalette
 import com.lyldz.tesbik.ui.theme.TesbihTheme
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 
 class MainActivity : ComponentActivity() {
+
+    private val viewModel: TesbihViewModel by viewModels()
+    private val volumeKeySession = VolumeKeyAdvanceSession()
+
+    // Compose-observable host gate state read by the pure policies.
+    private var lifecycleResumed by mutableStateOf(false)
+    private var windowFocused by mutableStateOf(false)
+    private var blockingUiVisible by mutableStateOf(false)
+
+    /**
+     * Single place that mutates FLAG_KEEP_SCREEN_ON. Every caller computes the
+     * decision through [shouldKeepScreenOn] first.
+     */
+    private fun applyKeepScreenOn(keepOn: Boolean) {
+        if (keepOn) {
+            window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        } else {
+            window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        }
+    }
+
+    private fun refreshKeepScreenOnFlag() {
+        val state = viewModel.uiState.value
+        val keepOn = shouldKeepScreenOn(
+            keepScreenOnEnabled = state.keepScreenOnEnabled,
+            idleExpired = viewModel.idleExpired.value,
+            lifecycleResumed = lifecycleResumed,
+            windowFocused = windowFocused,
+            mainScreenActive = state.isLoaded,
+            blockingUiVisible = blockingUiVisible,
+        )
+        applyKeepScreenOn(keepOn)
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        windowFocused = hasFocus
+        refreshKeepScreenOnFlag()
+    }
+
+    /**
+     * Intercepts volume keys before the system changes media/ringer volume or
+     * shows the volume bar. Only the first DOWN of a captured sequence counts;
+     * the full gate is evaluated on that first DOWN, not on RESUMED alone.
+     * Returning true consumes the key; false lets the normal system path run.
+     */
+    private fun handleVolumeKey(keyCode: Int, action: Int, repeatCount: Int): Boolean {
+        if (!isVolumeKeyCode(keyCode)) return false
+        val state = viewModel.uiState.value
+        val captureAllowed = canCaptureVolumeKey(
+            VolumeKeyGateState(
+                enabled = state.volumeKeyAdvanceEnabled,
+                lifecycleResumed = lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED),
+                windowFocused = hasWindowFocus(),
+                mainScreenActive = state.isLoaded,
+                blockingUiVisible = blockingUiVisible,
+            )
+        )
+        return when (
+            volumeKeySession.onKeyEvent(
+                keyCode = keyCode,
+                action = action,
+                repeatCount = repeatCount,
+                captureAllowed = captureAllowed,
+            )
+        ) {
+            VolumeKeyDecision.ADVANCE -> {
+                viewModel.onVolumeKeyAdvance()
+                true
+            }
+            VolumeKeyDecision.CONSUME_SWALLOW -> true
+            VolumeKeyDecision.PASS -> false
+        }
+    }
+
+    override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
+        if (handleVolumeKey(keyCode, KEY_ACTION_DOWN, event.repeatCount)) return true
+        return super.onKeyDown(keyCode, event)
+    }
+
+    override fun onKeyUp(keyCode: Int, event: KeyEvent): Boolean {
+        if (handleVolumeKey(keyCode, KEY_ACTION_UP, 0)) return true
+        return super.onKeyUp(keyCode, event)
+    }
+
+    override fun onDestroy() {
+        applyKeepScreenOn(false)
+        super.onDestroy()
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         // Dark system bars with light icons over the full-bleed material backdrop.
@@ -60,20 +164,23 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
 
         setContent {
-            val viewModel: TesbihViewModel = viewModel()
             val uiState by viewModel.uiState.collectAsStateWithLifecycle()
-            val keepScreenOn by viewModel.keepScreenOnActive.collectAsStateWithLifecycle()
+            val idleExpired by viewModel.idleExpired.collectAsStateWithLifecycle()
 
-            // Keep-screen-on flag follows the ViewModel's 2-minute idle window.
-            LaunchedEffect(keepScreenOn) {
-                if (keepScreenOn) {
-                    window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-                } else {
-                    window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-                }
+            // Recompute the single keep-screen-on decision whenever any input
+            // changes (preference, idle window, lifecycle, focus, modal gate).
+            LaunchedEffect(
+                uiState.keepScreenOnEnabled,
+                uiState.isLoaded,
+                idleExpired,
+                blockingUiVisible,
+                lifecycleResumed,
+                windowFocused,
+            ) {
+                refreshKeepScreenOnFlag()
             }
             DisposableEffect(Unit) {
-                onDispose { window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) }
+                onDispose { applyKeepScreenOn(false) }
             }
 
             // Periodic idle check (10 s is plenty for a 2 min window).
@@ -92,7 +199,21 @@ class MainActivity : ComponentActivity() {
                 val observer = LifecycleEventObserver { _, event ->
                     when (event) {
                         Lifecycle.Event.ON_START -> viewModel.onAppForeground()
-                        Lifecycle.Event.ON_STOP -> viewModel.onAppBackground()
+                        Lifecycle.Event.ON_RESUME -> {
+                            lifecycleResumed = true
+                            windowFocused = hasWindowFocus()
+                            refreshKeepScreenOnFlag()
+                        }
+                        Lifecycle.Event.ON_PAUSE -> {
+                            lifecycleResumed = false
+                            refreshKeepScreenOnFlag()
+                        }
+                        Lifecycle.Event.ON_STOP -> {
+                            lifecycleResumed = false
+                            windowFocused = false
+                            viewModel.onAppBackground()
+                            refreshKeepScreenOnFlag()
+                        }
                         else -> Unit
                     }
                 }
@@ -100,10 +221,14 @@ class MainActivity : ComponentActivity() {
                 onDispose {
                     lifecycleOwner.lifecycle.removeObserver(observer)
                     viewModel.onAppBackground()
+                    applyKeepScreenOn(false)
                 }
             }
 
-            TesbihTheme(material = uiState.material) {
+            TesbihTheme(
+                material = uiState.material,
+                oledBlack = uiState.oledBlackEnabled,
+            ) {
                 val palette = TesbihTheme.palette
                 if (!uiState.isLoaded) {
                     // Calm material backdrop while preferences load; no spinner flash.
@@ -117,6 +242,12 @@ class MainActivity : ComponentActivity() {
                         state = uiState,
                         viewModel = viewModel,
                         palette = palette,
+                        onBlockingUiChanged = { visible ->
+                            if (blockingUiVisible != visible) {
+                                blockingUiVisible = visible
+                                refreshKeepScreenOnFlag()
+                            }
+                        },
                     )
                 }
             }
@@ -129,6 +260,7 @@ private fun TesbihHome(
     state: TesbihUiState,
     viewModel: TesbihViewModel,
     palette: TesbihPalette,
+    onBlockingUiChanged: (Boolean) -> Unit,
 ) {
     val density = LocalDensity.current
     val configuration = LocalConfiguration.current
@@ -149,9 +281,45 @@ private fun TesbihHome(
 
     var showSettingsSheet by rememberSaveable { mutableStateOf(false) }
     var showZikirSheet by rememberSaveable { mutableStateOf(false) }
+    var showResetConfirmDialog by rememberSaveable { mutableStateOf(false) }
+
+    fun notifyBlockingUi() {
+        onBlockingUiChanged(showSettingsSheet || showZikirSheet || showResetConfirmDialog)
+    }
+
+    fun setSettingsSheetVisible(visible: Boolean) {
+        showSettingsSheet = visible
+        notifyBlockingUi()
+    }
+
+    fun setZikirSheetVisible(visible: Boolean) {
+        showZikirSheet = visible
+        notifyBlockingUi()
+    }
+
+    fun setResetConfirmVisible(visible: Boolean) {
+        showResetConfirmDialog = visible
+        notifyBlockingUi()
+    }
+
+    SideEffect { notifyBlockingUi() }
+    DisposableEffect(Unit) {
+        onDispose { onBlockingUiChanged(false) }
+    }
 
     val touch: () -> Unit = remember(viewModel) { { viewModel.onUserInteraction() } }
     val onEvents: (List<PhysicsEvent>) -> Unit = remember(viewModel) { viewModel::onPhysicsEvents }
+    val haptic = LocalHapticFeedback.current
+    val currentHapticsLevel by rememberUpdatedState(state.hapticsLevel)
+    val performReset: () -> Unit = {
+        touch()
+        viewModel.resetActiveCounter()
+        // Vibration only after the reset actually happened and only when
+        // haptics are enabled through the #19 level gate.
+        if (currentHapticsLevel != HapticsLevel.OFF) {
+            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+        }
+    }
 
     Box(
         modifier = Modifier
@@ -160,6 +328,7 @@ private fun TesbihHome(
                 val w = size.width
                 val h = size.height
                 val strandOnRight = !state.leftHandMode
+                val oled = palette.oledBlack
                 val litCenterX = w * (if (strandOnRight) 0.79f else 0.21f)
                 val base = Brush.verticalGradient(
                     0.00f to lerp(palette.backgroundTop, Color.Black, 0.34f),
@@ -174,10 +343,10 @@ private fun TesbihHome(
                 val warmLight = lerp(palette.beadLight, glow, 0.58f)
                 val warmAccent = lerp(palette.accent, glow, 0.52f)
                 val spotlight = Brush.radialGradient(
-                    0.00f to glow.copy(alpha = 0.26f),
-                    0.20f to warmAccent.copy(alpha = 0.16f),
-                    0.46f to warmLight.copy(alpha = 0.07f),
-                    0.72f to palette.background.copy(alpha = 0.015f),
+                    0.00f to glow.copy(alpha = if (oled) 0f else 0.26f),
+                    0.20f to warmAccent.copy(alpha = if (oled) 0f else 0.16f),
+                    0.46f to warmLight.copy(alpha = if (oled) 0f else 0.07f),
+                    0.72f to palette.background.copy(alpha = if (oled) 0f else 0.015f),
                     1.00f to Color.Transparent,
                     center = Offset(litCenterX, h * 0.44f),
                     radius = maxOf(w, h) * 0.74f,
@@ -188,13 +357,13 @@ private fun TesbihHome(
                     *(if (strandOnRight) arrayOf(
                         0.00f to Color.Transparent,
                         0.46f to Color.Transparent,
-                        0.64f to glow.copy(alpha = 0.055f),
-                        0.82f to glow.copy(alpha = 0.15f),
-                        1.00f to glow.copy(alpha = 0.24f),
+                        0.64f to glow.copy(alpha = if (oled) 0f else 0.055f),
+                        0.82f to glow.copy(alpha = if (oled) 0f else 0.15f),
+                        1.00f to glow.copy(alpha = if (oled) 0f else 0.24f),
                     ) else arrayOf(
-                        0.00f to glow.copy(alpha = 0.24f),
-                        0.18f to glow.copy(alpha = 0.15f),
-                        0.36f to glow.copy(alpha = 0.055f),
+                        0.00f to glow.copy(alpha = if (oled) 0f else 0.24f),
+                        0.18f to glow.copy(alpha = if (oled) 0f else 0.15f),
+                        0.36f to glow.copy(alpha = if (oled) 0f else 0.055f),
                         0.54f to Color.Transparent,
                         1.00f to Color.Transparent,
                     )),
@@ -248,11 +417,11 @@ private fun TesbihHome(
                     state = state,
                     onOpenSettings = {
                         touch()
-                        showSettingsSheet = true
+                        setSettingsSheetVisible(true)
                     },
                     onOpenZikirPicker = {
                         touch()
-                        showZikirSheet = true
+                        setZikirSheetVisible(true)
                     },
                     onToggleSound = {
                         touch()
@@ -263,8 +432,11 @@ private fun TesbihHome(
                         viewModel.toggleHaptics()
                     },
                     onResetCounter = {
+                        performReset()
+                    },
+                    onRequestResetConfirmation = {
                         touch()
-                        viewModel.resetActiveCounter()
+                        setResetConfirmVisible(true)
                     },
                     onUserInteraction = touch,
                     modifier = modifier,
@@ -316,7 +488,7 @@ private fun TesbihHome(
                     touch()
                     viewModel.deleteCustomZikir(zikir.id)
                 },
-                onDismissRequest = { showZikirSheet = false },
+                onDismissRequest = { setZikirSheetVisible(false) },
             )
         }
 
@@ -333,6 +505,10 @@ private fun TesbihHome(
                 soundEnabled = state.soundEnabled,
                 hapticsLevel = state.hapticsLevel,
                 dailyTotal = state.dailyTotal,
+                volumeKeyAdvanceEnabled = state.volumeKeyAdvanceEnabled,
+                keepScreenOnEnabled = state.keepScreenOnEnabled,
+                oledBlackEnabled = state.oledBlackEnabled,
+                resetProtectionEnabled = state.resetProtectionEnabled,
                 onSelectMaterial = { material ->
                     touch()
                     viewModel.setMaterial(material)
@@ -373,7 +549,33 @@ private fun TesbihHome(
                     touch()
                     viewModel.setHapticsLevel(level)
                 },
-                onDismissRequest = { showSettingsSheet = false },
+                onSetVolumeKeyAdvance = { enabled ->
+                    touch()
+                    viewModel.setVolumeKeyAdvanceEnabled(enabled)
+                },
+                onSetKeepScreenOn = { enabled ->
+                    touch()
+                    viewModel.setKeepScreenOnEnabled(enabled)
+                },
+                onSetOledBlack = { enabled ->
+                    touch()
+                    viewModel.setOledBlackEnabled(enabled)
+                },
+                onSetResetProtection = { enabled ->
+                    touch()
+                    viewModel.setResetProtectionEnabled(enabled)
+                },
+                onDismissRequest = { setSettingsSheetVisible(false) },
+            )
+        }
+
+        if (showResetConfirmDialog) {
+            ResetConfirmDialog(
+                onConfirm = {
+                    setResetConfirmVisible(false)
+                    performReset()
+                },
+                onDismissRequest = { setResetConfirmVisible(false) },
             )
         }
     }

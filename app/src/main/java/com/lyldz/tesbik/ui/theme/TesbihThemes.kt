@@ -82,7 +82,38 @@ data class TesbihPalette(
     // light bloom on the strand side. Never used behind body text directly.
     val atmosphereShadow: Color = Color(0xFF040302),
     val atmosphereGlow: Color = Color(0xFFFFC27A),
+) {
+    /** True only for the pure-black OLED variant produced by [withOledBlack]. */
+    val oledBlack: Boolean
+        get() = backgroundTop == Color.Black &&
+            background == Color.Black &&
+            backgroundBottom == Color.Black &&
+            surface == Color.Black &&
+            surfaceRaised == Color.Black &&
+            scrim == Color.Black &&
+            atmosphereShadow == Color.Black
+
+    /**
+     * Pure OLED transformation: every backdrop/surface/scrim becomes #000000
+     * while text, accent, outlines, beads, thread, durak and strengths are
+     * preserved exactly.
+     */
+    fun withOledBlack(): TesbihPalette = oledBlackPalette()
+}
+
+private fun TesbihPalette.oledBlackPalette(): TesbihPalette = copy(
+    backgroundTop = Color.Black,
+    background = Color.Black,
+    backgroundBottom = Color.Black,
+    surface = Color.Black,
+    surfaceRaised = Color.Black,
+    scrim = Color.Black,
+    atmosphereShadow = Color.Black,
 )
+
+/** Top-level alias so callers can use either `palette.withOledBlack()` or import it. */
+@Suppress("EXTENSION_SHADOWED_BY_MEMBER")
+fun TesbihPalette.withOledBlack(): TesbihPalette = oledBlackPalette()
 
 // 1) Sıkma Kehribar — warm honey/cognac amber on a deep walnut/anthracite backdrop.
 private val KehribarPalette = TesbihPalette(
@@ -413,16 +444,19 @@ private val AbanozPalette = TesbihPalette(
     atmosphereGlow = Color(0xFFC8A87D),
 )
 
-/** Returns the immutable palette for [material]. */
-fun paletteFor(material: BeadMaterial): TesbihPalette = when (material) {
-    BeadMaterial.KEHRIBAR -> KehribarPalette
-    BeadMaterial.INCI -> InciPalette
-    BeadMaterial.OLTU -> OltuPalette
-    BeadMaterial.KUKA -> KukaPalette
-    BeadMaterial.YESIM -> YesimPalette
-    BeadMaterial.ATES_KEHRIBAR -> AtesKehribarPalette
-    BeadMaterial.FIRUZE -> FiruzePalette
-    BeadMaterial.ABANOZ -> AbanozPalette
+/** Returns the immutable palette for [material], optionally transformed to pure OLED black. */
+fun paletteFor(material: BeadMaterial, oledBlack: Boolean = false): TesbihPalette {
+    val base = when (material) {
+        BeadMaterial.KEHRIBAR -> KehribarPalette
+        BeadMaterial.INCI -> InciPalette
+        BeadMaterial.OLTU -> OltuPalette
+        BeadMaterial.KUKA -> KukaPalette
+        BeadMaterial.YESIM -> YesimPalette
+        BeadMaterial.ATES_KEHRIBAR -> AtesKehribarPalette
+        BeadMaterial.FIRUZE -> FiruzePalette
+        BeadMaterial.ABANOZ -> AbanozPalette
+    }
+    return if (oledBlack) base.withOledBlack() else base
 }
 
 /**
@@ -748,8 +782,12 @@ val TesbihTypography: Typography = Typography(
 )
 
 @Composable
-fun TesbihTheme(material: BeadMaterial, content: @Composable () -> Unit) {
-    val palette = remember(material) { paletteFor(material) }
+fun TesbihTheme(
+    material: BeadMaterial,
+    oledBlack: Boolean = false,
+    content: @Composable () -> Unit,
+) {
+    val palette = remember(material, oledBlack) { paletteFor(material, oledBlack) }
     val colorScheme = remember(palette) {
         darkColorScheme(
             primary = palette.accent,
@@ -818,7 +856,8 @@ fun TesbihBeadSwatch(
     modifier: Modifier = Modifier,
     beadCut: BeadCut = BeadCut.KURE,
 ) {
-    val palette = remember(material) { paletteFor(material) }
+    val oledBlack = TesbihTheme.palette.oledBlack
+    val palette = remember(material, oledBlack) { paletteFor(material, oledBlack) }
     Canvas(modifier = modifier) {
         val w = size.width
         val h = size.height

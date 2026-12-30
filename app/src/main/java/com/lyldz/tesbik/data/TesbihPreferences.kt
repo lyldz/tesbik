@@ -54,7 +54,11 @@ data class TesbihStoredState(
     val wearEnabled: Boolean = true,
     val wearAlgorithmVersion: Int = BeadWearModel.WEAR_ALGORITHM_VERSION,
     val wearCounters: WearCounters = WearCounters(),
-    val customSeriesTarget: Int? = null
+    val customSeriesTarget: Int? = null,
+    val volumeKeyAdvanceEnabled: Boolean = false,
+    val keepScreenOnEnabled: Boolean = true,
+    val oledBlackEnabled: Boolean = false,
+    val resetProtectionEnabled: Boolean = true
 )
 
 /**
@@ -127,6 +131,10 @@ class TesbihPreferences(context: Context) {
             prefs[Keys.CUSTOM_ZIKIRS] = customZikirsJson
             prefs[Keys.WEAR_ENABLED] = uiState.wearEnabled
             prefs[Keys.WEAR_ALGORITHM_VERSION] = uiState.wearAlgorithmVersion
+            prefs[Keys.VOLUME_KEY_ADVANCE] = uiState.volumeKeyAdvanceEnabled
+            prefs[Keys.KEEP_SCREEN_ON] = uiState.keepScreenOnEnabled
+            prefs[Keys.OLED_BLACK] = uiState.oledBlackEnabled
+            prefs[Keys.RESET_PROTECTION] = uiState.resetProtectionEnabled
         }
     }
 
@@ -244,7 +252,23 @@ class TesbihPreferences(context: Context) {
                 lifetimeTotals = lifetimeTotals,
                 seeds = seeds
             ),
-            customSeriesTarget = customSeriesTarget
+            customSeriesTarget = customSeriesTarget,
+            volumeKeyAdvanceEnabled = resolveStoredBooleanPreference(
+                rawValue = raw[Keys.VOLUME_KEY_ADVANCE.name],
+                defaultValue = false
+            ),
+            keepScreenOnEnabled = resolveStoredBooleanPreference(
+                rawValue = raw[Keys.KEEP_SCREEN_ON.name],
+                defaultValue = true
+            ),
+            oledBlackEnabled = resolveStoredBooleanPreference(
+                rawValue = raw[Keys.OLED_BLACK.name],
+                defaultValue = false
+            ),
+            resetProtectionEnabled = resolveStoredBooleanPreference(
+                rawValue = raw[Keys.RESET_PROTECTION.name],
+                defaultValue = true
+            )
         )
     }
 
@@ -331,6 +355,10 @@ class TesbihPreferences(context: Context) {
         val CUSTOM_ZIKIRS = stringPreferencesKey("custom_zikirs_json")
         val WEAR_ENABLED = booleanPreferencesKey("wear_enabled")
         val WEAR_ALGORITHM_VERSION = intPreferencesKey("wear_algorithm_version")
+        val VOLUME_KEY_ADVANCE = booleanPreferencesKey("volume_key_advance")
+        val KEEP_SCREEN_ON = booleanPreferencesKey("keep_screen_on")
+        val OLED_BLACK = booleanPreferencesKey("oled_black")
+        val RESET_PROTECTION = booleanPreferencesKey("reset_protection")
 
         fun wearLifetime(material: BeadMaterial): Preferences.Key<Long> =
             longPreferencesKey("wear_lifetime_${material.name.lowercase(Locale.ROOT)}")
@@ -429,3 +457,11 @@ internal fun resolveStoredLastNonOffHapticsLevel(
 ): HapticsLevel =
     parseLastNonOffHapticsLevelPreference(storedName)
         ?: sanitizeLastNonOffHapticsLevel(currentLevel)
+
+/**
+ * Pure safe read for the boolean preference keys added with #20. A missing
+ * key or a corrupt/wrongly-typed stored value (String, Int, Long, ...) falls
+ * back to [defaultValue] instead of crashing or wiping the remaining state.
+ */
+internal fun resolveStoredBooleanPreference(rawValue: Any?, defaultValue: Boolean): Boolean =
+    rawValue as? Boolean ?: defaultValue

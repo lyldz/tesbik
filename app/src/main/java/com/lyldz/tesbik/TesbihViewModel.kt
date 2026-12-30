@@ -71,6 +71,9 @@ class TesbihViewModel(application: Application) : AndroidViewModel(application) 
     private val _keepScreenOnActive = MutableStateFlow(false)
     val keepScreenOnActive: StateFlow<Boolean> = _keepScreenOnActive.asStateFlow()
 
+    private val _idleExpired = MutableStateFlow(true)
+    val idleExpired: StateFlow<Boolean> = _idleExpired.asStateFlow()
+
     private val persistRequests = Channel<PersistRequest>(Channel.UNLIMITED)
     private val wearSeedRandom = SecureRandom()
     private val pendingLaunchMaterials = LaunchMaterialQueue()
@@ -147,7 +150,11 @@ class TesbihViewModel(application: Application) : AndroidViewModel(application) 
             wearAlgorithmVersion = stored.wearAlgorithmVersion,
             wearCounters = wearCounters,
             isLoaded = true,
-            customSeriesTarget = resolvedSeries.customSeriesTarget
+            customSeriesTarget = resolvedSeries.customSeriesTarget,
+            volumeKeyAdvanceEnabled = stored.volumeKeyAdvanceEnabled,
+            keepScreenOnEnabled = stored.keepScreenOnEnabled,
+            oledBlackEnabled = stored.oledBlackEnabled,
+            resetProtectionEnabled = stored.resetProtectionEnabled
         )
         _uiState.value = state
         isLoaded = true
@@ -307,7 +314,8 @@ class TesbihViewModel(application: Application) : AndroidViewModel(application) 
 
     fun onUserInteraction() {
         lastInteractionAtMs = SystemClock.elapsedRealtime()
-        if (!_keepScreenOnActive.value) {
+        if (_idleExpired.value) {
+            _idleExpired.value = false
             _keepScreenOnActive.value = true
         }
         idleJob?.cancel()
@@ -318,13 +326,29 @@ class TesbihViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun checkIdleTimeout() {
-        if (!_keepScreenOnActive.value) return
+        if (_idleExpired.value) return
         if (lastInteractionAtMs <= 0L) return
         val elapsed = SystemClock.elapsedRealtime() - lastInteractionAtMs
         if (elapsed >= IDLE_TIMEOUT_MS) {
+            _idleExpired.value = true
             _keepScreenOnActive.value = false
             idleJob?.cancel()
             idleJob = null
+        }
+    }
+
+    /**
+     * Volume-key advance shares the tap-to-advance and bead-launch path, and
+     * refreshes the idle / keep-screen-on interaction window.
+     */
+    fun onVolumeKeyAdvance() {
+        if (!_uiState.value.volumeKeyAdvanceEnabled) return
+        onUserInteraction()
+        val inFlightBefore = physicsEngine.snapshot.inFlightBeads.size
+        physicsEngine.triggerTapAdvance()
+        val inFlightAfter = physicsEngine.snapshot.inFlightBeads
+        if (inFlightAfter.size > inFlightBefore && inFlightAfter.last().direction > 0) {
+            onBeadLaunched()
         }
     }
 
@@ -516,6 +540,26 @@ class TesbihViewModel(application: Application) : AndroidViewModel(application) 
 
     fun setTapToAdvanceEnabled(enabled: Boolean) {
         _uiState.update { state -> state.copy(tapToAdvanceEnabled = enabled) }
+        persist()
+    }
+
+    fun setVolumeKeyAdvanceEnabled(enabled: Boolean) {
+        _uiState.update { state -> state.copy(volumeKeyAdvanceEnabled = enabled) }
+        persist()
+    }
+
+    fun setKeepScreenOnEnabled(enabled: Boolean) {
+        _uiState.update { state -> state.copy(keepScreenOnEnabled = enabled) }
+        persist()
+    }
+
+    fun setOledBlackEnabled(enabled: Boolean) {
+        _uiState.update { state -> state.copy(oledBlackEnabled = enabled) }
+        persist()
+    }
+
+    fun setResetProtectionEnabled(enabled: Boolean) {
+        _uiState.update { state -> state.copy(resetProtectionEnabled = enabled) }
         persist()
     }
 

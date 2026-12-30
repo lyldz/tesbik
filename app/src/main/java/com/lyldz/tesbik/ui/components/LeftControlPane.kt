@@ -283,6 +283,7 @@ fun LeftControlPane(
     onToggleSound: () -> Unit,
     onToggleHaptics: () -> Unit,
     onResetCounter: () -> Unit,
+    onRequestResetConfirmation: () -> Unit,
     modifier: Modifier = Modifier,
     onUserInteraction: () -> Unit = {},
 ) {
@@ -418,13 +419,14 @@ fun LeftControlPane(
         Spacer(Modifier.height(8.dp))
         HoldToResetButton(
             onReset = onResetCounter,
+            onRequestResetConfirmation = onRequestResetConfirmation,
             modifier = Modifier.fillMaxWidth(),
-            hapticsLevel = state.hapticsLevel,
+            resetProtectionEnabled = state.resetProtectionEnabled,
             onUserInteraction = onUserInteraction,
         )
         Spacer(Modifier.height(6.dp))
         Text(
-            text = "1 sn basılı tut",
+            text = if (state.resetProtectionEnabled) "1 sn basılı tut" else "Dokunarak sıfırla",
             style = TextStyle(
                 fontSize = 15.sp,
                 lineHeight = 20.sp,

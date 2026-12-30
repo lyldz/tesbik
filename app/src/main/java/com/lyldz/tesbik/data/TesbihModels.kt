@@ -329,7 +329,11 @@ data class TesbihUiState(
     val wearAlgorithmVersion: Int = BeadWearModel.WEAR_ALGORITHM_VERSION,
     val wearCounters: WearCounters = WearCounters(),
     val isLoaded: Boolean = false,
-    val customSeriesTarget: Int? = null
+    val customSeriesTarget: Int? = null,
+    val volumeKeyAdvanceEnabled: Boolean = false,
+    val keepScreenOnEnabled: Boolean = true,
+    val oledBlackEnabled: Boolean = false,
+    val resetProtectionEnabled: Boolean = true
 ) {
     /** Derived convenience flag; the single source of truth is [hapticsLevel]. */
     val hapticsEnabled: Boolean get() = hapticsLevel != HapticsLevel.OFF

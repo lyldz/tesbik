@@ -100,7 +100,10 @@ private fun TesbihSheetContainer(
     }
 
     ModalBottomSheet(
-        onDismissRequest = onDismissRequest,
+        // Route scrim/back dismissal through the same hide-then-dismiss path
+        // so the volume-key/keep-screen-on gate opens only after the close
+        // animation actually finishes.
+        onDismissRequest = closeSheet,
         sheetState = sheetState,
         containerColor = palette.surface,
         contentColor = palette.textPrimary,
@@ -583,6 +586,10 @@ fun TesbihSettingsSheet(
     soundEnabled: Boolean,
     hapticsLevel: HapticsLevel,
     dailyTotal: Int,
+    volumeKeyAdvanceEnabled: Boolean,
+    keepScreenOnEnabled: Boolean,
+    oledBlackEnabled: Boolean,
+    resetProtectionEnabled: Boolean,
     onSelectMaterial: (BeadMaterial) -> Unit,
     onSelectBeadCut: (BeadCut) -> Unit,
     onSelectSeriesMode: (SeriesMode) -> Unit,
@@ -593,6 +600,10 @@ fun TesbihSettingsSheet(
     onSetWearEnabled: (Boolean) -> Unit,
     onSetSoundEnabled: (Boolean) -> Unit,
     onSetHapticsLevel: (HapticsLevel) -> Unit,
+    onSetVolumeKeyAdvance: (Boolean) -> Unit,
+    onSetKeepScreenOn: (Boolean) -> Unit,
+    onSetOledBlack: (Boolean) -> Unit,
+    onSetResetProtection: (Boolean) -> Unit,
     onDismissRequest: () -> Unit,
 ) {
     val palette = TesbihTheme.palette
@@ -731,6 +742,30 @@ fun TesbihSettingsSheet(
                 checked = wearEnabled,
                 onToggle = { onSetWearEnabled(!wearEnabled) },
             )
+            ToggleSettingRow(
+                label = "Ses Tuşlarıyla Çekme",
+                description = "Ses açma veya kısma tuşuyla bir tane ilerletir.",
+                checked = volumeKeyAdvanceEnabled,
+                onToggle = { onSetVolumeKeyAdvance(!volumeKeyAdvanceEnabled) },
+            )
+            ToggleSettingRow(
+                label = "Ekranı Açık Tut",
+                description = "Ana ekranda uygulama açıkken ekranın kapanmasını engeller.",
+                checked = keepScreenOnEnabled,
+                onToggle = { onSetKeepScreenOn(!keepScreenOnEnabled) },
+            )
+            ToggleSettingRow(
+                label = "Tam Siyah Tema (OLED)",
+                description = "Arka plan ve yüzeyleri saf siyah yapar; tane renkleri korunur.",
+                checked = oledBlackEnabled,
+                onToggle = { onSetOledBlack(!oledBlackEnabled) },
+            )
+            ToggleSettingRow(
+                label = "Sıfırlama Koruması",
+                description = "Sayacı sıfırlamadan önce onay ister.",
+                checked = resetProtectionEnabled,
+                onToggle = { onSetResetProtection(!resetProtectionEnabled) },
+            )
 
             Spacer(Modifier.height(14.dp))
             DailyTotalSummary(dailyTotal = dailyTotal)
@@ -747,6 +782,90 @@ fun TesbihSettingsSheet(
             },
             onDismiss = { showCustomTargetDialog = false },
         )
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Reset confirmation dialog
+// ---------------------------------------------------------------------------
+
+@Composable
+fun ResetConfirmDialog(
+    onConfirm: () -> Unit,
+    onDismissRequest: () -> Unit,
+) {
+    val palette = TesbihTheme.palette
+    val shape = RoundedCornerShape(20.dp)
+    Dialog(onDismissRequest = onDismissRequest) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(shape)
+                .background(palette.surface)
+                .border(1.dp, palette.outlineStrong, shape)
+                .padding(horizontal = 20.dp, vertical = 20.dp),
+        ) {
+            Text(
+                text = "Sayacı sıfırla?",
+                style = TextStyle(
+                    fontSize = 22.sp,
+                    lineHeight = 28.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = palette.textPrimary,
+                ),
+            )
+            Spacer(Modifier.height(8.dp))
+            Text(
+                text = "Aktif sayı ve tur ilerlemesi sıfırlanır; günlük toplam ve aşınma sayaçları korunur.",
+                style = TextStyle(
+                    fontSize = 18.sp,
+                    lineHeight = 24.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = palette.textSecondary,
+                ),
+            )
+            Spacer(Modifier.height(18.dp))
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 52.dp)
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(palette.accent)
+                    .clickable(role = Role.Button, onClick = onConfirm),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = "Sıfırla",
+                    style = TextStyle(
+                        fontSize = 18.sp,
+                        lineHeight = 24.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = palette.onAccent,
+                    ),
+                    maxLines = 1,
+                )
+            }
+            Spacer(Modifier.height(8.dp))
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .clickable(role = Role.Button, onClick = onDismissRequest),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = "Vazgeç",
+                    style = TextStyle(
+                        fontSize = 18.sp,
+                        lineHeight = 24.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = palette.textSecondary,
+                    ),
+                    maxLines = 1,
+                )
+            }
+        }
     }
 }
 
