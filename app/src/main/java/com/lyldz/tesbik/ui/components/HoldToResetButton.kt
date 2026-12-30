@@ -48,6 +48,7 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.lyldz.tesbik.data.HapticsLevel
 import com.lyldz.tesbik.ui.theme.LocalTesbihPalette
 import com.lyldz.tesbik.ui.theme.rememberReducedMotion
 
@@ -64,14 +65,14 @@ fun HoldToResetButton(
     onReset: () -> Unit,
     modifier: Modifier = Modifier,
     holdDurationMillis: Int = 1000,
-    hapticsEnabled: Boolean = true,
+    hapticsLevel: HapticsLevel = HapticsLevel.STRONG,
     onUserInteraction: () -> Unit = {},
 ) {
     val palette = LocalTesbihPalette.current
     val reducedMotion = rememberReducedMotion()
     val haptic = LocalHapticFeedback.current
     val currentOnReset by rememberUpdatedState(onReset)
-    val currentHaptics by rememberUpdatedState(hapticsEnabled)
+    val currentHapticsLevel by rememberUpdatedState(hapticsLevel)
     val currentOnInteraction by rememberUpdatedState(onUserInteraction)
 
     var pressed by remember { mutableStateOf(false) }
@@ -90,7 +91,7 @@ fun HoldToResetButton(
             )
             if (progress.value >= 1f && !completed) {
                 completed = true
-                if (currentHaptics) {
+                if (currentHapticsLevel != HapticsLevel.OFF) {
                     haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                 }
                 currentOnReset()

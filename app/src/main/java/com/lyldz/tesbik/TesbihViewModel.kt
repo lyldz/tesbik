@@ -8,6 +8,7 @@ import com.lyldz.tesbik.audio.TesbihSoundEngine
 import com.lyldz.tesbik.data.AcceptedCountUpdate
 import com.lyldz.tesbik.data.BeadCut
 import com.lyldz.tesbik.data.BeadMaterial
+import com.lyldz.tesbik.data.HapticsLevel
 import com.lyldz.tesbik.data.SeriesMode
 import com.lyldz.tesbik.data.TesbihPreferences
 import com.lyldz.tesbik.data.TesbihPresets
@@ -15,10 +16,12 @@ import com.lyldz.tesbik.data.TesbihStoredState
 import com.lyldz.tesbik.data.TesbihUiState
 import com.lyldz.tesbik.data.ZikirItem
 import com.lyldz.tesbik.data.isValidCustomSeriesTarget
+import com.lyldz.tesbik.data.nextLastNonOffHapticsLevel
 import com.lyldz.tesbik.data.planSeriesModeTransition
 import com.lyldz.tesbik.data.resolveSeriesModeTarget
 import com.lyldz.tesbik.data.resolveStoredSeriesState
 import com.lyldz.tesbik.data.seriesModeForTarget
+import com.lyldz.tesbik.data.toggleHapticsLevel
 import com.lyldz.tesbik.domain.LaunchMaterialQueue
 import com.lyldz.tesbik.domain.TesbihatPhases
 import com.lyldz.tesbik.haptics.TesbihHapticsEngine
@@ -135,7 +138,8 @@ class TesbihViewModel(application: Application) : AndroidViewModel(application) 
             material = stored.material,
             beadCut = stored.beadCut,
             soundEnabled = stored.soundEnabled,
-            hapticsEnabled = stored.hapticsEnabled,
+            hapticsLevel = stored.hapticsLevel,
+            lastNonOffHapticsLevel = stored.lastNonOffHapticsLevel,
             leftHandMode = stored.leftHandMode,
             showArabic = stored.showArabic,
             tapToAdvanceEnabled = stored.tapToAdvanceEnabled,
@@ -193,11 +197,15 @@ class TesbihViewModel(application: Application) : AndroidViewModel(application) 
                 // The separator landed later than the bead: only a lighter
                 // secondary tick/click, never a counter or wear update.
                 val current = _uiState.value
-                if (current.soundEnabled) {
-                    soundEngine.playDurakLanded(event.impactSpeedNormalized)
-                }
-                if (current.hapticsEnabled) {
-                    hapticsEngine.playDurakLanded(event.impactSpeedNormalized)
+                soundEngine.playDurakLanded(
+                    impactSpeedNormalized = event.impactSpeedNormalized,
+                    soundEnabled = current.soundEnabled
+                )
+                if (current.hapticsLevel != HapticsLevel.OFF) {
+                    hapticsEngine.playDurakLanded(
+                        impactSpeedNormalized = event.impactSpeedNormalized,
+                        level = current.hapticsLevel
+                    )
                 }
                 continue
             }
@@ -265,30 +273,33 @@ class TesbihViewModel(application: Application) : AndroidViewModel(application) 
                     )
                 )
             )
-            if (current.soundEnabled) {
-                soundEngine.playCollision(
-                    material = current.material,
-                    impactSpeedNormalized = event.impactSpeedNormalized,
-                    isMilestone = event.isMilestone,
-                    isRoundComplete = event.isRoundComplete
+            soundEngine.playCollision(
+                material = current.material,
+                impactSpeedNormalized = event.impactSpeedNormalized,
+                isMilestone = event.isMilestone,
+                isRoundComplete = event.isRoundComplete,
+                soundEnabled = current.soundEnabled
+            )
+            if (current.hapticsLevel != HapticsLevel.OFF) {
+                val isPhaseTransition = TesbihatPhases.shouldTriggerPhaseTransition(
+                    seriesMode = current.seriesMode,
+                    kind = event.kind,
+                    delta = delta,
+                    previousCounter = previousCounter,
+                    newCounter = event.newCounter
                 )
-            }
-            if (current.hapticsEnabled) {
-                hapticsEngine.playBead(
-                    impactSpeedNormalized = event.impactSpeedNormalized,
-                    isMilestone = event.isMilestone,
-                    isRoundComplete = event.isRoundComplete
-                )
-                if (
-                    TesbihatPhases.shouldTriggerPhaseTransition(
-                        seriesMode = current.seriesMode,
-                        kind = event.kind,
-                        delta = delta,
-                        previousCounter = previousCounter,
-                        newCounter = event.newCounter
+                if (isPhaseTransition) {
+                    // At forward 32->33 / 65->66 the Tesbihat phase transition
+                    // replaces the milestone durak haptic instead of stacking
+                    // two vibrations on the same event.
+                    hapticsEngine.playPhaseTransition(level = current.hapticsLevel)
+                } else {
+                    hapticsEngine.playBead(
+                        impactSpeedNormalized = event.impactSpeedNormalized,
+                        isMilestone = event.isMilestone,
+                        isRoundComplete = event.isRoundComplete,
+                        level = current.hapticsLevel
                     )
-                ) {
-                    hapticsEngine.playPhaseTransition()
                 }
             }
         }
@@ -453,9 +464,44 @@ class TesbihViewModel(application: Application) : AndroidViewModel(application) 
         persist()
     }
 
-    fun toggleHaptics() {
-        _uiState.update { state -> state.copy(hapticsEnabled = !state.hapticsEnabled) }
+    fun setSoundEnabled(enabled: Boolean) {
+        _uiState.update { state -> state.copy(soundEnabled = enabled) }
         persist()
+    }
+
+    fun setHapticsLevel(level: HapticsLevel) {
+        _uiState.update { state ->
+            state.copy(
+                hapticsLevel = level,
+                lastNonOffHapticsLevel = nextLastNonOffHapticsLevel(
+                    selected = level,
+                    previousLastNonOff = state.lastNonOffHapticsLevel
+                )
+            )
+        }
+        if (level == HapticsLevel.OFF) {
+            hapticsEngine.cancel()
+        }
+        persist()
+    }
+
+    fun toggleHaptics() {
+        val current = _uiState.value
+        setHapticsLevel(
+            toggleHapticsLevel(
+                current = current.hapticsLevel,
+                lastNonOff = current.lastNonOffHapticsLevel
+            )
+        )
+    }
+
+    /** Host lifecycle hooks: read ringer mode and bind the ringer receiver. */
+    fun onAppForeground() {
+        soundEngine.onForeground()
+    }
+
+    fun onAppBackground() {
+        soundEngine.onBackground()
     }
 
     fun setLeftHandMode(enabled: Boolean) {
@@ -486,6 +532,11 @@ class TesbihViewModel(application: Application) : AndroidViewModel(application) 
         idleJob?.cancel()
         idleJob = null
         persistRequests.close()
+        try {
+            hapticsEngine.cancel()
+        } catch (_: Throwable) {
+            // Never fail ViewModel teardown because of haptics shutdown.
+        }
         try {
             soundEngine.release()
         } catch (_: Throwable) {

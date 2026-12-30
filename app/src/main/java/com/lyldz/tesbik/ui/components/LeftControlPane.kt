@@ -63,6 +63,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.lyldz.tesbik.data.BeadMaterial
+import com.lyldz.tesbik.data.HapticsLevel
 import com.lyldz.tesbik.data.SeriesMode
 import com.lyldz.tesbik.data.TesbihUiState
 import com.lyldz.tesbik.data.checkpointsForSeriesMode
@@ -392,11 +393,12 @@ fun LeftControlPane(
                 },
                 reducedMotion = reducedMotion,
             )
+            val hapticsActive = state.hapticsLevel != HapticsLevel.OFF
             MonochromeToggleIcon(
-                glyph = if (state.hapticsEnabled) TesbihGlyph.Vibration else TesbihGlyph.VibrationOff,
-                checked = state.hapticsEnabled,
+                glyph = if (hapticsActive) TesbihGlyph.Vibration else TesbihGlyph.VibrationOff,
+                checked = hapticsActive,
                 contentDescription = "Titreşim",
-                stateLabel = if (state.hapticsEnabled) "Açık" else "Kapalı",
+                stateLabel = if (hapticsActive) "Açık" else "Kapalı",
                 onClick = {
                     onUserInteraction()
                     onToggleHaptics()
@@ -417,7 +419,7 @@ fun LeftControlPane(
         HoldToResetButton(
             onReset = onResetCounter,
             modifier = Modifier.fillMaxWidth(),
-            hapticsEnabled = state.hapticsEnabled,
+            hapticsLevel = state.hapticsLevel,
             onUserInteraction = onUserInteraction,
         )
         Spacer(Modifier.height(6.dp))

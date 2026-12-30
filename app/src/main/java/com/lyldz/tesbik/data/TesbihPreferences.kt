@@ -43,7 +43,8 @@ data class TesbihStoredState(
     val material: BeadMaterial = BeadMaterial.KEHRIBAR,
     val beadCut: BeadCut = BeadCut.KURE,
     val soundEnabled: Boolean = true,
-    val hapticsEnabled: Boolean = true,
+    val hapticsLevel: HapticsLevel = DEFAULT_HAPTICS_LEVEL,
+    val lastNonOffHapticsLevel: HapticsLevel = DEFAULT_HAPTICS_LEVEL,
     val leftHandMode: Boolean = false,
     val showArabic: Boolean = true,
     val tapToAdvanceEnabled: Boolean = true,
@@ -114,7 +115,12 @@ class TesbihPreferences(context: Context) {
             prefs[Keys.MATERIAL] = uiState.material.name
             prefs[Keys.BEAD_CUT] = beadCutPreferenceName(uiState.beadCut)
             prefs[Keys.SOUND_ENABLED] = uiState.soundEnabled
-            prefs[Keys.HAPTICS_ENABLED] = uiState.hapticsEnabled
+            prefs[Keys.HAPTICS_LEVEL] = hapticsLevelPreferenceName(uiState.hapticsLevel)
+            // Selecting OFF never clears the last non-off level; the sanitizer
+            // keeps this key restricted to LIGHT/STRONG.
+            prefs[Keys.LAST_NON_OFF_HAPTICS_LEVEL] = hapticsLevelPreferenceName(
+                sanitizeLastNonOffHapticsLevel(uiState.lastNonOffHapticsLevel)
+            )
             prefs[Keys.LEFT_HAND_MODE] = uiState.leftHandMode
             prefs[Keys.SHOW_ARABIC] = uiState.showArabic
             prefs[Keys.TAP_TO_ADVANCE] = uiState.tapToAdvanceEnabled
@@ -203,6 +209,14 @@ class TesbihPreferences(context: Context) {
             else -> null
         }
         val storedCounter = (readInt(Keys.COUNTER) ?: 0).coerceAtLeast(0)
+        val hapticsLevel = resolveStoredHapticsLevel(
+            storedLevelName = readString(Keys.HAPTICS_LEVEL),
+            legacyHapticsEnabled = readBoolean(Keys.HAPTICS_ENABLED)
+        )
+        val lastNonOffHapticsLevel = resolveStoredLastNonOffHapticsLevel(
+            storedName = readString(Keys.LAST_NON_OFF_HAPTICS_LEVEL),
+            currentLevel = hapticsLevel
+        )
         return TesbihStoredState(
             activeZikirId = readString(Keys.ACTIVE_ZIKIR_ID),
             counter = TesbihRoundModel.sanitizeCounterForTarget(storedCounter, counterTarget),
@@ -215,7 +229,8 @@ class TesbihPreferences(context: Context) {
             material = parseEnum(readString(Keys.MATERIAL), BeadMaterial.KEHRIBAR),
             beadCut = parseBeadCutPreference(readString(Keys.BEAD_CUT)),
             soundEnabled = readBoolean(Keys.SOUND_ENABLED) ?: true,
-            hapticsEnabled = readBoolean(Keys.HAPTICS_ENABLED) ?: true,
+            hapticsLevel = hapticsLevel,
+            lastNonOffHapticsLevel = lastNonOffHapticsLevel,
             leftHandMode = readBoolean(Keys.LEFT_HAND_MODE) ?: false,
             showArabic = readBoolean(Keys.SHOW_ARABIC) ?: true,
             tapToAdvanceEnabled = readBoolean(Keys.TAP_TO_ADVANCE) ?: true,
@@ -306,7 +321,10 @@ class TesbihPreferences(context: Context) {
         val MATERIAL = stringPreferencesKey("material")
         val BEAD_CUT = stringPreferencesKey("bead_cut")
         val SOUND_ENABLED = booleanPreferencesKey("sound_enabled")
+        // Legacy boolean kept for one-way migration when haptics_level is absent.
         val HAPTICS_ENABLED = booleanPreferencesKey("haptics_enabled")
+        val HAPTICS_LEVEL = stringPreferencesKey("haptics_level")
+        val LAST_NON_OFF_HAPTICS_LEVEL = stringPreferencesKey("last_non_off_haptics_level")
         val LEFT_HAND_MODE = booleanPreferencesKey("left_hand_mode")
         val SHOW_ARABIC = booleanPreferencesKey("show_arabic")
         val TAP_TO_ADVANCE = booleanPreferencesKey("tap_to_advance")
@@ -362,3 +380,52 @@ internal fun parseBeadCutPreference(rawName: String?): BeadCut {
     if (rawName.isNullOrBlank()) return BeadCut.KURE
     return BeadCut.values().firstOrNull { it.name == rawName } ?: BeadCut.KURE
 }
+
+/**
+ * Pure enum wire mapping for the graduated haptics level. Kept outside the
+ * DataStore class so migration and corrupt-value fallbacks can be unit tested
+ * without an Android device/DataStore.
+ */
+internal fun hapticsLevelPreferenceName(level: HapticsLevel): String = level.name
+
+/**
+ * Parses a stored haptics level name. Returns null when missing or invalid so
+ * callers can distinguish a legacy install from a corrupt value.
+ */
+internal fun parseHapticsLevelPreference(rawName: String?): HapticsLevel? {
+    if (rawName == null) return null
+    return HapticsLevel.values().firstOrNull { it.name == rawName }
+}
+
+/**
+ * Safe one-read migration for the haptics level:
+ * - A valid `haptics_level` string always wins.
+ * - A present but corrupt/unknown string falls back to STRONG.
+ * - A missing `haptics_level` maps the legacy `haptics_enabled` boolean:
+ *   `false` -> OFF, `true`/missing -> STRONG.
+ */
+internal fun resolveStoredHapticsLevel(
+    storedLevelName: String?,
+    legacyHapticsEnabled: Boolean?
+): HapticsLevel {
+    if (storedLevelName == null) {
+        return if (legacyHapticsEnabled == false) HapticsLevel.OFF else HapticsLevel.STRONG
+    }
+    return parseHapticsLevelPreference(storedLevelName) ?: HapticsLevel.STRONG
+}
+
+/** Parses the aux key; only LIGHT/STRONG are legal, anything else is null. */
+internal fun parseLastNonOffHapticsLevelPreference(rawName: String?): HapticsLevel? =
+    parseHapticsLevelPreference(rawName)?.takeIf { it != HapticsLevel.OFF }
+
+/**
+ * Resolves the last non-off level, keeping it restricted to LIGHT/STRONG.
+ * A missing/corrupt key inherits the current enabled level (or STRONG when the
+ * current level is OFF).
+ */
+internal fun resolveStoredLastNonOffHapticsLevel(
+    storedName: String?,
+    currentLevel: HapticsLevel
+): HapticsLevel =
+    parseLastNonOffHapticsLevelPreference(storedName)
+        ?: sanitizeLastNonOffHapticsLevel(currentLevel)

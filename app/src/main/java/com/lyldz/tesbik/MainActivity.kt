@@ -28,6 +28,9 @@ import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.lyldz.tesbik.data.BeadCut
@@ -78,6 +81,25 @@ class MainActivity : ComponentActivity() {
                 while (isActive) {
                     delay(10_000L)
                     viewModel.checkIdleTimeout()
+                }
+            }
+
+            // Ringer mode is read on foreground start and kept fresh while the
+            // app is visible; leaving the foreground unregisters the receiver
+            // so no broadcast registration leaks.
+            val lifecycleOwner = LocalLifecycleOwner.current
+            DisposableEffect(lifecycleOwner, viewModel) {
+                val observer = LifecycleEventObserver { _, event ->
+                    when (event) {
+                        Lifecycle.Event.ON_START -> viewModel.onAppForeground()
+                        Lifecycle.Event.ON_STOP -> viewModel.onAppBackground()
+                        else -> Unit
+                    }
+                }
+                lifecycleOwner.lifecycle.addObserver(observer)
+                onDispose {
+                    lifecycleOwner.lifecycle.removeObserver(observer)
+                    viewModel.onAppBackground()
                 }
             }
 
@@ -308,6 +330,8 @@ private fun TesbihHome(
                 showArabic = state.showArabic,
                 tapToAdvanceEnabled = state.tapToAdvanceEnabled,
                 wearEnabled = state.wearEnabled,
+                soundEnabled = state.soundEnabled,
+                hapticsLevel = state.hapticsLevel,
                 dailyTotal = state.dailyTotal,
                 onSelectMaterial = { material ->
                     touch()
@@ -340,6 +364,14 @@ private fun TesbihHome(
                 onSetWearEnabled = { enabled ->
                     touch()
                     viewModel.setWearEnabled(enabled)
+                },
+                onSetSoundEnabled = { enabled ->
+                    touch()
+                    viewModel.setSoundEnabled(enabled)
+                },
+                onSetHapticsLevel = { level ->
+                    touch()
+                    viewModel.setHapticsLevel(level)
                 },
                 onDismissRequest = { showSettingsSheet = false },
             )
