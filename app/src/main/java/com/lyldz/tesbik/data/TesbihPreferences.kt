@@ -55,7 +55,7 @@ data class TesbihStoredState(
     val wearAlgorithmVersion: Int = BeadWearModel.WEAR_ALGORITHM_VERSION,
     val wearCounters: WearCounters = WearCounters(),
     val customSeriesTarget: Int? = null,
-    val volumeKeyAdvanceEnabled: Boolean = false,
+    val volumeKeyAdvanceEnabled: Boolean = true,
     val keepScreenOnEnabled: Boolean = true,
     val oledBlackEnabled: Boolean = false,
     val resetProtectionEnabled: Boolean = true
@@ -255,7 +255,7 @@ class TesbihPreferences(context: Context) {
             customSeriesTarget = customSeriesTarget,
             volumeKeyAdvanceEnabled = resolveStoredBooleanPreference(
                 rawValue = raw[Keys.VOLUME_KEY_ADVANCE.name],
-                defaultValue = false
+                defaultValue = true
             ),
             keepScreenOnEnabled = resolveStoredBooleanPreference(
                 rawValue = raw[Keys.KEEP_SCREEN_ON.name],

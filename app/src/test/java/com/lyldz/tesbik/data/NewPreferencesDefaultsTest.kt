@@ -10,7 +10,7 @@ class NewPreferencesDefaultsTest {
     @Test
     fun newPreferencesExposeExpectedDefaults() {
         val stored = TesbihStoredState()
-        assertFalse(stored.volumeKeyAdvanceEnabled)
+        assertTrue(stored.volumeKeyAdvanceEnabled)
         assertTrue(stored.keepScreenOnEnabled)
         assertFalse(stored.oledBlackEnabled)
         assertTrue(stored.resetProtectionEnabled)
@@ -19,7 +19,7 @@ class NewPreferencesDefaultsTest {
             activeZikir = TesbihPresets.PRESETS.first(),
             zikirs = TesbihPresets.PRESETS
         )
-        assertFalse(uiState.volumeKeyAdvanceEnabled)
+        assertTrue(uiState.volumeKeyAdvanceEnabled)
         assertTrue(uiState.keepScreenOnEnabled)
         assertFalse(uiState.oledBlackEnabled)
         assertTrue(uiState.resetProtectionEnabled)
@@ -58,5 +58,15 @@ class NewPreferencesDefaultsTest {
     fun validStoredBooleanBeatsDefault() {
         assertTrue(resolveStoredBooleanPreference(true, defaultValue = false))
         assertFalse(resolveStoredBooleanPreference(false, defaultValue = true))
+    }
+
+    @Test
+    fun missingVolumeKeyPreferenceDefaultsOnButSavedFalseIsPreserved() {
+        assertTrue(resolveStoredBooleanPreference(null, defaultValue = true))
+        assertFalse(
+            "explicitly disabled volume-key advance must survive an upgrade",
+            resolveStoredBooleanPreference(false, defaultValue = true)
+        )
+        assertTrue(resolveStoredBooleanPreference(true, defaultValue = true))
     }
 }
