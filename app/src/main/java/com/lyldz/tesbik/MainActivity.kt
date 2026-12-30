@@ -30,6 +30,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.lyldz.tesbik.data.BeadCut
 import com.lyldz.tesbik.data.TesbihUiState
 import com.lyldz.tesbik.physics.PhysicsEvent
 import com.lyldz.tesbik.ui.canvas.BEAD_DIAMETER_SCREEN_FRACTION
@@ -259,6 +260,7 @@ private fun TesbihHome(
                     wearLifetime = activeLifetime,
                     wearSeed = state.wearCounters.seed(state.material),
                     wearAlgorithmVersion = state.wearAlgorithmVersion,
+                    beadCut = state.beadCut,
                     onPhysicsEvents = onEvents,
                     onInteraction = touch,
                     lightFromRight = !state.leftHandMode,
@@ -299,6 +301,7 @@ private fun TesbihHome(
         if (showSettingsSheet) {
             TesbihSettingsSheet(
                 material = state.material,
+                beadCut = state.beadCut,
                 seriesMode = state.seriesMode,
                 leftHandMode = state.leftHandMode,
                 showArabic = state.showArabic,
@@ -308,6 +311,10 @@ private fun TesbihHome(
                 onSelectMaterial = { material ->
                     touch()
                     viewModel.setMaterial(material)
+                },
+                onSelectBeadCut = { cut ->
+                    touch()
+                    viewModel.setBeadCut(cut)
                 },
                 onSelectSeriesMode = { mode ->
                     touch()
@@ -346,6 +353,7 @@ private fun TesbihStrandPane(
     wearLifetime: Long,
     wearSeed: Long,
     wearAlgorithmVersion: Int,
+    beadCut: BeadCut,
     onPhysicsEvents: (List<PhysicsEvent>) -> Unit,
     onInteraction: () -> Unit,
     lightFromRight: Boolean,
@@ -370,6 +378,7 @@ private fun TesbihStrandPane(
             wearLifetime = wearLifetime,
             wearSeed = wearSeed,
             wearAlgorithmVersion = wearAlgorithmVersion,
+            beadCut = beadCut,
             lightFromRight = lightFromRight,
             modifier = Modifier.fillMaxSize(),
         )

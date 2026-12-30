@@ -1,0 +1,144 @@
+package com.lyldz.tesbik.ui.canvas
+
+import com.lyldz.tesbik.data.BeadCut
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import kotlin.math.abs
+import kotlin.math.atan2
+import kotlin.math.cos
+import kotlin.math.sin
+import kotlin.math.sqrt
+
+class BeadCutGeometryTest {
+
+    @Test
+    fun cutsStayInsideTheOneDiameterEnvelope() {
+        assertEquals(1f, BeadCutGeometry.heightRatio(BeadCut.KURE), 0f)
+        assertEquals(1f, BeadCutGeometry.heightRatio(BeadCut.ARPA), 0f)
+        assertEquals(1f, BeadCutGeometry.heightRatio(BeadCut.KAPSUL), 0f)
+        assertEquals(1.00f, BeadCutGeometry.widthRatio(BeadCut.KURE), 0f)
+        assertEquals(0.78f, BeadCutGeometry.widthRatio(BeadCut.ARPA), 0f)
+        assertEquals(0.74f, BeadCutGeometry.widthRatio(BeadCut.KAPSUL), 0f)
+        assertTrue(
+            BeadCutGeometry.widthRatio(BeadCut.KURE) >
+                BeadCutGeometry.widthRatio(BeadCut.ARPA)
+        )
+        assertTrue(
+            BeadCutGeometry.widthRatio(BeadCut.ARPA) >
+                BeadCutGeometry.widthRatio(BeadCut.KAPSUL)
+        )
+
+        for (cut in BeadCut.values()) {
+            val width = BeadCutGeometry.widthRatio(cut)
+            val points = BeadCutGeometry.sampleNormalizedBoundary(cut)
+            assertTrue("$cut must produce boundary points", points.isNotEmpty())
+            var maxAbsX = 0f
+            var maxAbsY = 0f
+            for ((x, y) in points) {
+                assertTrue("$cut x=$x exceeds width envelope $width", abs(x) <= width + 1e-4f)
+                assertTrue("$cut y=$y exceeds height envelope 1.0", abs(y) <= 1f + 1e-4f)
+                if (abs(x) > maxAbsX) maxAbsX = abs(x)
+                if (abs(y) > maxAbsY) maxAbsY = abs(y)
+            }
+            assertEquals("$cut must reach its full half-width", width, maxAbsX, 0.02f)
+            assertEquals("$cut must reach its full height", 1f, maxAbsY, 0.01f)
+        }
+    }
+
+    @Test
+    fun arpaAndKapsulWidthsAreNarrowerThanKure() {
+        val unitCircleArea = Math.PI
+        val arpaArea = polygonArea(BeadCutGeometry.sampleNormalizedBoundary(BeadCut.ARPA, 32))
+        val kapsulArea = polygonArea(BeadCutGeometry.sampleNormalizedBoundary(BeadCut.KAPSUL, 32))
+        val kureArea = polygonArea(BeadCutGeometry.sampleNormalizedBoundary(BeadCut.KURE, 32))
+        assertTrue("Arpa should be narrower than Kure", arpaArea < kureArea * 0.85)
+        assertTrue("Kapsul should be narrower than Kure", kapsulArea < kureArea * 0.85)
+        assertTrue("Arpa area $arpaArea should be positive", arpaArea > unitCircleArea * 0.45)
+        assertTrue("Kapsul area $kapsulArea should be positive", kapsulArea > unitCircleArea * 0.45)
+        assertEquals(kureArea, unitCircleArea, 0.08)
+    }
+
+    @Test
+    fun tiltRotationAlignsShapeAxisWithRopeTangentPole() {
+        val slopes = listOf(-4f, -1f, -0.25f, 0f, 0.25f, 1f, 4f)
+        for (slope in slopes) {
+            val tiltDeg = atan2(slope, 1f) * 57.29578f
+            val len = sqrt(1f + slope * slope)
+            // Top local tip (0, -1) must match RopeCurveMath's tangent pole.
+            val px = BeadCutGeometry.rotatedX(0f, -1f, tiltDeg)
+            val py = BeadCutGeometry.rotatedY(0f, -1f, tiltDeg)
+            assertEquals("pole x for slope $slope", -slope / len, px, 1e-4f)
+            assertEquals("pole y for slope $slope", -1f / len, py, 1e-4f)
+            // Bottom tip is the exact mirror.
+            val bx = BeadCutGeometry.rotatedX(0f, 1f, tiltDeg)
+            val by = BeadCutGeometry.rotatedY(0f, 1f, tiltDeg)
+            assertEquals(-px, bx, 1e-4f)
+            assertEquals(-py, by, 1e-4f)
+        }
+    }
+
+    @Test
+    fun rotationStaysSafeForAllAnglesAndNonFiniteTilt() {
+        for (cut in BeadCut.values()) {
+            val width = BeadCutGeometry.widthRatio(cut)
+            val maxRadius = sqrt(width * width + 1f)
+            for (tilt in listOf(-720f, -180f, -90f, -35f, 0f, 35f, 90f, 180f, 720f)) {
+                for ((x, y) in BeadCutGeometry.sampleNormalizedBoundary(cut)) {
+                    val rx = BeadCutGeometry.rotatedX(x, y, tilt)
+                    val ry = BeadCutGeometry.rotatedY(x, y, tilt)
+                    val radius = sqrt(rx * rx + ry * ry)
+                    val originalRadius = sqrt(x * x + y * y)
+                    assertTrue(
+                        "$cut tilt=$tilt point radius $radius must not grow",
+                        radius <= originalRadius + 1e-4f
+                    )
+                    assertTrue(
+                        "$cut tilt=$tilt radius $radius exceeds envelope bound $maxRadius",
+                        radius <= maxRadius + 1e-4f
+                    )
+                }
+            }
+            for (badTilt in listOf(Float.NaN, Float.POSITIVE_INFINITY, Float.NEGATIVE_INFINITY)) {
+                assertEquals(0f, BeadCutGeometry.rotationDegrees(badTilt), 0f)
+                val rx = BeadCutGeometry.rotatedX(0.3f, -0.4f, badTilt)
+                val ry = BeadCutGeometry.rotatedY(0.3f, -0.4f, badTilt)
+                assertEquals(0.3f, rx, 1e-5f)
+                assertEquals(-0.4f, ry, 1e-5f)
+            }
+        }
+    }
+
+    @Test
+    fun wearScaleNeverWidensMarks() {
+        assertEquals(1f, BeadCutGeometry.wearScaleX(BeadCut.KURE), 0f)
+        for (cut in BeadCut.values()) {
+            val scale = BeadCutGeometry.wearScaleX(cut)
+            assertTrue("$cut wear scale $scale", scale in 0f..1f)
+            assertEquals(BeadCutGeometry.widthRatio(cut), scale, 0f)
+        }
+        for (cut in listOf(BeadCut.ARPA, BeadCut.KAPSUL)) {
+            val points = BeadCutGeometry.sampleNormalizedBoundary(cut)
+            val scale = BeadCutGeometry.wearScaleX(cut)
+            for (i in 0 until 32) {
+                val angle = i.toFloat() / 32f * Math.PI.toFloat() * 2f
+                val markX = cos(angle) * scale
+                val markY = sin(angle)
+                val radial = sqrt(markX * markX + markY * markY)
+                assertTrue("scaled mark must stay in unit envelope", radial <= 1.0001f)
+            }
+            assertTrue(points.isNotEmpty())
+        }
+    }
+
+    private fun polygonArea(points: List<Pair<Float, Float>>): Double {
+        if (points.size < 3) return 0.0
+        var sum = 0.0
+        for (i in points.indices) {
+            val (x1, y1) = points[i]
+            val (x2, y2) = points[(i + 1) % points.size]
+            sum += x1.toDouble() * y2.toDouble() - x2.toDouble() * y1.toDouble()
+        }
+        return abs(sum) * 0.5
+    }
+}

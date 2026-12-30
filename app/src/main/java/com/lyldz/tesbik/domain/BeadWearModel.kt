@@ -7,16 +7,20 @@ import kotlin.math.sin
 
 /**
  * Material-agnostic visual wear motifs. The motif controls mark geometry and
- * orientation so the five materials stay distinguishable even in grayscale:
+ * orientation so all eight materials stay distinguishable even in grayscale:
  * fine scratch haze, nacre flakes, angular stone chips, longitudinal wood
- * splits or straight jade needles.
+ * splits, straight jade needles, deep amber fractures, dusty turquoise edge
+ * wear or tight ebony splits.
  */
 enum class WearMotif {
     AMBER_SCRATCH_HAZE,
     NACRE_FLAKE,
     STONE_CHIP,
     WOOD_GRAIN_SPLIT,
-    JADE_NEEDLE
+    JADE_NEEDLE,
+    FIRED_AMBER_FRACTURE,
+    TURQUOISE_DUST_EDGE,
+    EBONY_TIGHT_SPLIT
 }
 
 /** Relative weights of wear mark families for one material. */
@@ -463,6 +467,10 @@ object BeadWearModel {
 
         val angle = when (motif) {
             WearMotif.WOOD_GRAIN_SPLIT -> HALF_PI + jitter * 0.30f
+            WearMotif.EBONY_TIGHT_SPLIT -> when {
+                kind == WearMarkKind.CRACK -> HALF_PI + jitter * 0.16f
+                else -> HALF_PI + jitter * 0.20f
+            }
             WearMotif.JADE_NEEDLE -> when {
                 kind == WearMarkKind.CRACK -> 0.35f + jitter * 0.40f
                 else -> rng.nextUnit() * PI.toFloat()
@@ -471,6 +479,14 @@ object BeadWearModel {
                 kind == WearMarkKind.CRACK -> 0.15f + jitter * 0.55f
                 else -> (rng.nextUnit() * PI.toFloat())
             }
+            WearMotif.FIRED_AMBER_FRACTURE -> when {
+                kind == WearMarkKind.CRACK -> 0.45f + jitter * 0.85f
+                else -> rng.nextUnit() * PI.toFloat()
+            }
+            WearMotif.TURQUOISE_DUST_EDGE -> when {
+                kind == WearMarkKind.CRACK -> 0.20f + jitter * 0.45f
+                else -> 0.12f + jitter * 0.55f
+            }
             WearMotif.NACRE_FLAKE -> 0.10f + jitter * 0.60f
             WearMotif.STONE_CHIP -> 0.25f + jitter * 0.65f
         }
@@ -478,27 +494,36 @@ object BeadWearModel {
         val length = when (kind) {
             WearMarkKind.CRACK -> when (motif) {
                 WearMotif.WOOD_GRAIN_SPLIT -> 0.58f + 0.36f * lengthRoll
+                WearMotif.EBONY_TIGHT_SPLIT -> 0.46f + 0.30f * lengthRoll
                 WearMotif.AMBER_SCRATCH_HAZE -> 0.28f + 0.24f * lengthRoll
+                WearMotif.FIRED_AMBER_FRACTURE -> 0.42f + 0.30f * lengthRoll
                 WearMotif.JADE_NEEDLE -> 0.24f + 0.16f * lengthRoll
                 WearMotif.STONE_CHIP -> 0.20f + 0.16f * lengthRoll
+                WearMotif.TURQUOISE_DUST_EDGE -> 0.16f + 0.12f * lengthRoll
                 WearMotif.NACRE_FLAKE -> 0.18f + 0.14f * lengthRoll
             }
 
             else -> when (motif) {
                 WearMotif.WOOD_GRAIN_SPLIT -> 0.34f + 0.26f * lengthRoll
+                WearMotif.EBONY_TIGHT_SPLIT -> 0.28f + 0.20f * lengthRoll
                 WearMotif.JADE_NEEDLE -> 0.16f + 0.15f * lengthRoll
                 WearMotif.AMBER_SCRATCH_HAZE -> 0.34f + 0.26f * lengthRoll
+                WearMotif.FIRED_AMBER_FRACTURE -> 0.24f + 0.20f * lengthRoll
                 WearMotif.NACRE_FLAKE -> 0.15f + 0.13f * lengthRoll
                 WearMotif.STONE_CHIP -> 0.18f + 0.14f * lengthRoll
+                WearMotif.TURQUOISE_DUST_EDGE -> 0.14f + 0.12f * lengthRoll
             }
         }
 
         val bend = when (motif) {
             WearMotif.WOOD_GRAIN_SPLIT -> 0.06f + 0.08f * kotlin.math.abs(bendRoll)
+            WearMotif.EBONY_TIGHT_SPLIT -> 0.015f + 0.035f * kotlin.math.abs(bendRoll)
             WearMotif.JADE_NEEDLE -> if (kind == WearMarkKind.CRACK) 0.04f else 0.015f
             WearMotif.AMBER_SCRATCH_HAZE -> 0.14f + 0.22f * kotlin.math.abs(bendRoll)
+            WearMotif.FIRED_AMBER_FRACTURE -> 0.18f + 0.28f * kotlin.math.abs(bendRoll)
             WearMotif.NACRE_FLAKE -> 0.05f + 0.08f * kotlin.math.abs(bendRoll)
             WearMotif.STONE_CHIP -> 0.04f + 0.10f * kotlin.math.abs(bendRoll)
+            WearMotif.TURQUOISE_DUST_EDGE -> 0.05f + 0.08f * kotlin.math.abs(bendRoll)
         } * length * (if (bendRoll >= 0f) 1f else -1f)
 
         val dx = cos(angle) * length * 0.5f
@@ -530,7 +555,8 @@ object BeadWearModel {
         val sizeRoll = rng.nextUnit()
         val aspectRoll = rng.nextUnit()
         val rotation = when (motif) {
-            WearMotif.WOOD_GRAIN_SPLIT -> HALF_PI + (rng.nextUnit() - 0.5f) * 0.28f
+            WearMotif.WOOD_GRAIN_SPLIT, WearMotif.EBONY_TIGHT_SPLIT ->
+                HALF_PI + (rng.nextUnit() - 0.5f) * 0.16f
             else -> rng.nextUnit() * TWO_PI
         }
         return when (kind) {
@@ -549,7 +575,10 @@ object BeadWearModel {
             WearMarkKind.PEEL -> PatchGeometry(
                 radius = 0.11f + 0.13f * sizeRoll,
                 rotation = rotation,
-                elongation = if (motif == WearMotif.WOOD_GRAIN_SPLIT) {
+                elongation = if (
+                    motif == WearMotif.WOOD_GRAIN_SPLIT ||
+                    motif == WearMotif.EBONY_TIGHT_SPLIT
+                ) {
                     1.7f + 1.0f * aspectRoll
                 } else {
                     1.1f + 0.7f * aspectRoll

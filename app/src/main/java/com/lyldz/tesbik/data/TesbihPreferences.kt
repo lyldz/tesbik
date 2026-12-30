@@ -41,6 +41,7 @@ data class TesbihStoredState(
     val dailyEpochDay: Long = 0L,
     val seriesMode: SeriesMode = SeriesMode.M99,
     val material: BeadMaterial = BeadMaterial.KEHRIBAR,
+    val beadCut: BeadCut = BeadCut.KURE,
     val soundEnabled: Boolean = true,
     val hapticsEnabled: Boolean = true,
     val leftHandMode: Boolean = false,
@@ -108,6 +109,7 @@ class TesbihPreferences(context: Context) {
             prefs[Keys.SERIES_MODE] = uiState.seriesMode.name
             prefs[Keys.ACTIVE_TARGET] = activeTarget ?: FREE_TARGET_SENTINEL
             prefs[Keys.MATERIAL] = uiState.material.name
+            prefs[Keys.BEAD_CUT] = beadCutPreferenceName(uiState.beadCut)
             prefs[Keys.SOUND_ENABLED] = uiState.soundEnabled
             prefs[Keys.HAPTICS_ENABLED] = uiState.hapticsEnabled
             prefs[Keys.LEFT_HAND_MODE] = uiState.leftHandMode
@@ -204,6 +206,7 @@ class TesbihPreferences(context: Context) {
             activeTarget = activeTarget,
             hasActiveTarget = hasActiveTarget,
             material = parseEnum(readString(Keys.MATERIAL), BeadMaterial.KEHRIBAR),
+            beadCut = parseBeadCutPreference(readString(Keys.BEAD_CUT)),
             soundEnabled = readBoolean(Keys.SOUND_ENABLED) ?: true,
             hapticsEnabled = readBoolean(Keys.HAPTICS_ENABLED) ?: true,
             leftHandMode = readBoolean(Keys.LEFT_HAND_MODE) ?: false,
@@ -292,6 +295,7 @@ class TesbihPreferences(context: Context) {
         val SERIES_MODE = stringPreferencesKey("series_mode")
         val ACTIVE_TARGET = intPreferencesKey("active_target")
         val MATERIAL = stringPreferencesKey("material")
+        val BEAD_CUT = stringPreferencesKey("bead_cut")
         val SOUND_ENABLED = booleanPreferencesKey("sound_enabled")
         val HAPTICS_ENABLED = booleanPreferencesKey("haptics_enabled")
         val LEFT_HAND_MODE = booleanPreferencesKey("left_hand_mode")
@@ -322,4 +326,21 @@ class TesbihPreferences(context: Context) {
             else -> null
         }
     }
+}
+
+/**
+ * Pure enum wire mapping for the bead cut preference. Kept outside the
+ * DataStore class so persistence round-trips and corrupt-value fallbacks can
+ * be unit tested without an Android device/DataStore.
+ */
+internal fun beadCutPreferenceName(cut: BeadCut): String = cut.name
+
+/**
+ * Parses the stored bead cut name. Missing, blank, unknown or otherwise
+ * corrupt values fall back to [BeadCut.KURE] without requiring migration of
+ * older preference files.
+ */
+internal fun parseBeadCutPreference(rawName: String?): BeadCut {
+    if (rawName.isNullOrBlank()) return BeadCut.KURE
+    return BeadCut.values().firstOrNull { it.name == rawName } ?: BeadCut.KURE
 }

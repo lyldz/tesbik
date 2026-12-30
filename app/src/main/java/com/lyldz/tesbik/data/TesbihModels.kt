@@ -8,7 +8,16 @@ enum class BeadMaterial(val displayName: String, val shortName: String) {
     INCI("Doğal İnci", "İnci"),
     OLTU("Oltu Taşı", "Oltu"),
     KUKA("Kuka Ağacı", "Kuka"),
-    YESIM("Zümrüt Yeşim", "Yeşim")
+    YESIM("Zümrüt Yeşim", "Yeşim"),
+    ATES_KEHRIBAR("Ateş Kehribar", "Ateş"),
+    FIRUZE("Firuze", "Firuze"),
+    ABANOZ("Abanoz Ağacı", "Abanoz")
+}
+
+enum class BeadCut(val displayName: String, val shortName: String) {
+    KURE("Küre", "Küre"),
+    ARPA("Arpa Kesim", "Arpa"),
+    KAPSUL("Kapsül (Beyzi) Kesim", "Kapsül")
 }
 
 enum class SeriesMode(val target: Int?, val label: String) {
@@ -65,6 +74,7 @@ data class TesbihUiState(
     val dailyTotal: Int = 0,
     val seriesMode: SeriesMode = SeriesMode.M99,
     val material: BeadMaterial = BeadMaterial.KEHRIBAR,
+    val beadCut: BeadCut = BeadCut.KURE,
     val soundEnabled: Boolean = true,
     val hapticsEnabled: Boolean = true,
     val leftHandMode: Boolean = false,

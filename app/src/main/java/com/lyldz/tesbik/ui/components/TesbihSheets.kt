@@ -66,6 +66,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.lyldz.tesbik.data.BeadCut
 import com.lyldz.tesbik.data.BeadMaterial
 import com.lyldz.tesbik.data.SeriesMode
 import com.lyldz.tesbik.data.ZikirItem
@@ -568,6 +569,7 @@ private fun ZikirRow(
 @Composable
 fun TesbihSettingsSheet(
     material: BeadMaterial,
+    beadCut: BeadCut,
     seriesMode: SeriesMode,
     leftHandMode: Boolean,
     showArabic: Boolean,
@@ -575,6 +577,7 @@ fun TesbihSettingsSheet(
     wearEnabled: Boolean,
     dailyTotal: Int,
     onSelectMaterial: (BeadMaterial) -> Unit,
+    onSelectBeadCut: (BeadCut) -> Unit,
     onSelectSeriesMode: (SeriesMode) -> Unit,
     onSetLeftHandMode: (Boolean) -> Unit,
     onSetShowArabic: (Boolean) -> Unit,
@@ -608,6 +611,23 @@ fun TesbihSettingsSheet(
                         material = option,
                         selected = option == material,
                         onClick = { onSelectMaterial(option) },
+                    )
+                }
+            }
+
+            Spacer(Modifier.height(16.dp))
+            SectionLabel("Tane Kesimi")
+            Spacer(Modifier.height(6.dp))
+            Column(
+                modifier = Modifier.selectableGroup(),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                for (option in BeadCut.values()) {
+                    BeadCutOptionRow(
+                        beadCut = option,
+                        material = material,
+                        selected = option == beadCut,
+                        onClick = { onSelectBeadCut(option) },
                     )
                 }
             }
@@ -662,6 +682,64 @@ fun TesbihSettingsSheet(
             Spacer(Modifier.height(14.dp))
             DailyTotalSummary(dailyTotal = dailyTotal)
             Spacer(Modifier.height(8.dp))
+        }
+    }
+}
+
+@Composable
+private fun BeadCutOptionRow(
+    beadCut: BeadCut,
+    material: BeadMaterial,
+    selected: Boolean,
+    onClick: () -> Unit,
+) {
+    val palette = TesbihTheme.palette
+    val shape = RoundedCornerShape(14.dp)
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 56.dp)
+            .clip(shape)
+            .background(if (selected) palette.surfaceRaised else palette.surface)
+            .border(
+                width = if (selected) 1.5.dp else 1.dp,
+                color = if (selected) palette.accent else palette.outlineStrong,
+                shape = shape,
+            )
+            .selectable(
+                selected = selected,
+                role = Role.RadioButton,
+                onClick = onClick,
+            )
+            .padding(horizontal = 12.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        TesbihBeadSwatch(
+            material = material,
+            beadCut = beadCut,
+            modifier = Modifier.size(32.dp),
+        )
+        Spacer(Modifier.width(12.dp))
+        Text(
+            text = beadCut.displayName,
+            style = TextStyle(
+                fontSize = 18.sp,
+                lineHeight = 24.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = palette.textPrimary,
+            ),
+            modifier = Modifier.weight(1f),
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        if (selected) {
+            Spacer(Modifier.width(8.dp))
+            TesbihGlyphIcon(
+                glyph = TesbihGlyph.Check,
+                tint = palette.accent,
+                modifier = Modifier.size(18.dp),
+                strokeWidth = 2.2.dp,
+            )
         }
     }
 }
