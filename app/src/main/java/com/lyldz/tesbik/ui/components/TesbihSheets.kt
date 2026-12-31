@@ -59,7 +59,9 @@ import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -188,6 +190,21 @@ private fun rememberPressScale(
         label = "sheetPressScale",
     )
     return scale
+}
+
+@Composable
+private fun rememberSettingsHapticFeedback(): (SettingsHapticCue?) -> Unit {
+    val haptic = LocalHapticFeedback.current
+    return remember(haptic) {
+        { cue ->
+            when (cue) {
+                SettingsHapticCue.TOGGLE_ON -> haptic.performHapticFeedback(HapticFeedbackType.ToggleOn)
+                SettingsHapticCue.TOGGLE_OFF -> haptic.performHapticFeedback(HapticFeedbackType.ToggleOff)
+                SettingsHapticCue.SEGMENT_TICK -> haptic.performHapticFeedback(HapticFeedbackType.SegmentTick)
+                null -> Unit
+            }
+        }
+    }
 }
 
 @Composable
@@ -625,6 +642,7 @@ fun TesbihSettingsSheet(
     val scrollState = rememberScrollState()
     val isScrolled = remember { derivedStateOf { scrollState.value > 0 } }
     val reducedMotion = rememberReducedMotion()
+    val performHaptic = rememberSettingsHapticFeedback()
     val headerDividerAlpha by animateFloatAsState(
         targetValue = if (isScrolled.value) 1f else 0f,
         animationSpec = tween(
@@ -669,7 +687,12 @@ fun TesbihSettingsSheet(
                         MaterialOptionRow(
                             material = option,
                             selected = option == material,
-                            onClick = { onSelectMaterial(option) },
+                            onClick = {
+                                if (option != material) {
+                                    performHaptic(SettingsHapticsPolicy.selectionCue(hapticsLevel))
+                                }
+                                onSelectMaterial(option)
+                            },
                         )
                     }
                 }
@@ -686,7 +709,12 @@ fun TesbihSettingsSheet(
                             beadCut = option,
                             material = material,
                             selected = option == beadCut,
-                            onClick = { onSelectBeadCut(option) },
+                            onClick = {
+                                if (option != beadCut) {
+                                    performHaptic(SettingsHapticsPolicy.selectionCue(hapticsLevel))
+                                }
+                                onSelectBeadCut(option)
+                            },
                         )
                     }
                 }
@@ -711,6 +739,9 @@ fun TesbihSettingsSheet(
                                     label = seriesModeLabel(mode, customSeriesTarget),
                                     selected = mode == seriesMode,
                                     onClick = {
+                                        if (mode != seriesMode || mode == SeriesMode.OZEL) {
+                                            performHaptic(SettingsHapticsPolicy.selectionCue(hapticsLevel))
+                                        }
                                         if (mode == SeriesMode.OZEL) {
                                             showCustomTargetDialog = true
                                         } else {
@@ -743,6 +774,7 @@ fun TesbihSettingsSheet(
                         description = "Tane çarpışma ve durak sesleri.",
                         glyph = if (soundEnabled) TesbihGlyph.SoundOn else TesbihGlyph.SoundOff,
                         checked = soundEnabled,
+                        hapticsLevel = hapticsLevel,
                         onToggle = { onSetSoundEnabled(!soundEnabled) },
                     )
                     SettingRowDivider()
@@ -766,6 +798,7 @@ fun TesbihSettingsSheet(
                         description = "Tesbih alanına dokunarak bir tane ilerletir.",
                         glyph = TesbihGlyph.Tap,
                         checked = tapToAdvanceEnabled,
+                        hapticsLevel = hapticsLevel,
                         onToggle = { onSetTapToAdvance(!tapToAdvanceEnabled) },
                     )
                     SettingRowDivider()
@@ -774,6 +807,7 @@ fun TesbihSettingsSheet(
                         description = "Ses açma veya kısma tuşuyla bir tane ilerletir.",
                         glyph = TesbihGlyph.VolumeKeys,
                         checked = volumeKeyAdvanceEnabled,
+                        hapticsLevel = hapticsLevel,
                         onToggle = { onSetVolumeKeyAdvance(!volumeKeyAdvanceEnabled) },
                     )
                     SettingRowDivider()
@@ -782,6 +816,7 @@ fun TesbihSettingsSheet(
                         description = "Kontrol paneli ve tesbih şeridi yer değiştirir.",
                         glyph = TesbihGlyph.LeftHand,
                         checked = leftHandMode,
+                        hapticsLevel = hapticsLevel,
                         onToggle = { onSetLeftHandMode(!leftHandMode) },
                     )
                 }
@@ -795,6 +830,7 @@ fun TesbihSettingsSheet(
                         description = "Arka plan ve yüzeyleri saf siyah yapar; tane renkleri korunur.",
                         glyph = TesbihGlyph.Contrast,
                         checked = oledBlackEnabled,
+                        hapticsLevel = hapticsLevel,
                         onToggle = { onSetOledBlack(!oledBlackEnabled) },
                     )
                     SettingRowDivider()
@@ -803,6 +839,7 @@ fun TesbihSettingsSheet(
                         description = "Zikir adının üstünde Arapça hat görünür.",
                         glyph = TesbihGlyph.ArabicText,
                         checked = showArabic,
+                        hapticsLevel = hapticsLevel,
                         onToggle = { onSetShowArabic(!showArabic) },
                     )
                     SettingRowDivider()
@@ -811,6 +848,7 @@ fun TesbihSettingsSheet(
                         description = "Saydıkça boncuk yüzeyi malzemeye göre eskir; sayaçlar korunur.",
                         glyph = TesbihGlyph.Wear,
                         checked = wearEnabled,
+                        hapticsLevel = hapticsLevel,
                         onToggle = { onSetWearEnabled(!wearEnabled) },
                     )
                 }
@@ -821,9 +859,10 @@ fun TesbihSettingsSheet(
                 SettingsGroupCard {
                     ToggleSettingRow(
                         label = "Sıfırlama Koruması",
-                        description = "Sayacı sıfırlamadan önce onay ister.",
+                        description = "Sıfırlamak için düğmeye 1 saniye basılı tutmak gerekir; ardından onay istenir.",
                         glyph = TesbihGlyph.Shield,
                         checked = resetProtectionEnabled,
+                        hapticsLevel = hapticsLevel,
                         onToggle = { onSetResetProtection(!resetProtectionEnabled) },
                     )
                     SettingRowDivider()
@@ -832,6 +871,7 @@ fun TesbihSettingsSheet(
                         description = "Ana ekranda uygulama açıkken ekranın kapanmasını engeller.",
                         glyph = TesbihGlyph.KeepScreenOn,
                         checked = keepScreenOnEnabled,
+                        hapticsLevel = hapticsLevel,
                         onToggle = { onSetKeepScreenOn(!keepScreenOnEnabled) },
                     )
                 }
@@ -1291,9 +1331,11 @@ private fun ToggleSettingRow(
     description: String,
     glyph: TesbihGlyph,
     checked: Boolean,
+    hapticsLevel: HapticsLevel,
     onToggle: () -> Unit,
 ) {
     val palette = TesbihTheme.palette
+    val performHaptic = rememberSettingsHapticFeedback()
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -1301,7 +1343,15 @@ private fun ToggleSettingRow(
             .toggleable(
                 value = checked,
                 role = Role.Switch,
-                onValueChange = { onToggle() },
+                onValueChange = {
+                    performHaptic(
+                        SettingsHapticsPolicy.toggleCue(
+                            currentLevel = hapticsLevel,
+                            checkedAfterToggle = !checked,
+                        )
+                    )
+                    onToggle()
+                },
             )
             .padding(vertical = 8.dp, horizontal = 14.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -1311,7 +1361,7 @@ private fun ToggleSettingRow(
         Column(
             modifier = Modifier
                 .weight(1f)
-                .padding(end = 12.dp),
+                .padding(end = 16.dp),
         ) {
             Text(
                 text = label,
@@ -1355,74 +1405,87 @@ private fun HapticsLevelRow(
     onSelect: (HapticsLevel) -> Unit,
 ) {
     val palette = TesbihTheme.palette
-    Row(
+    val performHaptic = rememberSettingsHapticFeedback()
+    Column(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(vertical = 8.dp, horizontal = 14.dp),
-        verticalAlignment = Alignment.Top,
+            .padding(vertical = 10.dp, horizontal = 14.dp),
     ) {
-        SettingLeadingIcon(glyph = leadingGlyph)
-        Spacer(Modifier.width(12.dp))
-        Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = "Titreşim",
-                style = TextStyle(
-                    fontSize = 17.sp,
-                    lineHeight = 22.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = palette.textPrimary,
-                ),
-            )
-            Spacer(Modifier.height(2.dp))
-            Text(
-                text = "Her tanede kısa tık; dönümlerde belirgin çift vuruş.",
-                style = TextStyle(
-                    fontSize = 15.sp,
-                    lineHeight = 20.sp,
-                    fontWeight = FontWeight.Medium,
-                    color = palette.textSecondary,
-                ),
-            )
-            Spacer(Modifier.height(8.dp))
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .selectableGroup(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                for (option in HapticsLevel.values()) {
-                    val selected = option == level
-                    val shape = RoundedCornerShape(12.dp)
-                    Box(
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(50.dp)
-                            .clip(shape)
-                            .background(if (selected) palette.accent else palette.surface)
-                            .border(
-                                width = 1.dp,
-                                color = if (selected) palette.accent else palette.outlineStrong,
-                                shape = shape,
-                            )
-                            .selectable(
-                                selected = selected,
-                                role = Role.RadioButton,
-                                onClick = { onSelect(option) },
-                            ),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text(
-                            text = option.displayName,
-                            style = TextStyle(
-                                fontSize = 16.sp,
-                                lineHeight = 22.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = if (selected) palette.onAccent else palette.textPrimary,
-                            ),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.Top,
+        ) {
+            SettingLeadingIcon(glyph = leadingGlyph)
+            Spacer(Modifier.width(12.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "Titreşim",
+                    style = TextStyle(
+                        fontSize = 17.sp,
+                        lineHeight = 22.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = palette.textPrimary,
+                    ),
+                )
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    text = "Her tanede kısa tık; dönümlerde belirgin çift vuruş.",
+                    style = TextStyle(
+                        fontSize = 15.sp,
+                        lineHeight = 20.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = palette.textSecondary,
+                    ),
+                )
+            }
+        }
+        Spacer(Modifier.height(8.dp))
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .selectableGroup(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            for (option in HapticsLevel.values()) {
+                val selected = option == level
+                val shape = RoundedCornerShape(12.dp)
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(50.dp)
+                        .clip(shape)
+                        .background(if (selected) palette.accent else palette.surface)
+                        .border(
+                            width = 1.dp,
+                            color = if (selected) palette.accent else palette.outlineStrong,
+                            shape = shape,
                         )
-                    }
+                        .selectable(
+                            selected = selected,
+                            role = Role.RadioButton,
+                            onClick = {
+                                performHaptic(
+                                    SettingsHapticsPolicy.hapticsLevelSelectionCue(
+                                        current = level,
+                                        target = option,
+                                    )
+                                )
+                                onSelect(option)
+                            },
+                        ),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = option.displayName,
+                        style = TextStyle(
+                            fontSize = 16.sp,
+                            lineHeight = 22.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = if (selected) palette.onAccent else palette.textPrimary,
+                        ),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
                 }
             }
         }
