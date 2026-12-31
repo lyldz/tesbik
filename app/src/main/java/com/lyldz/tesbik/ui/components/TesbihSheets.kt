@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -58,6 +59,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalFocusManager
@@ -80,6 +82,7 @@ import com.lyldz.tesbik.data.SeriesMode
 import com.lyldz.tesbik.data.ZikirItem
 import com.lyldz.tesbik.data.parseCustomSeriesTarget
 import com.lyldz.tesbik.data.seriesModeLabel
+import com.lyldz.tesbik.domain.wearSummary
 import com.lyldz.tesbik.ui.theme.TesbihBeadSwatch
 import com.lyldz.tesbik.ui.theme.TesbihMaterialOrder
 import com.lyldz.tesbik.ui.theme.TesbihTheme
@@ -604,6 +607,8 @@ fun TesbihSettingsSheet(
     showArabic: Boolean,
     tapToAdvanceEnabled: Boolean,
     wearEnabled: Boolean,
+    wearLifetime: Long,
+    wearSeed: Long,
     soundEnabled: Boolean,
     hapticsLevel: HapticsLevel,
     dailyTotal: Int,
@@ -673,9 +678,10 @@ fun TesbihSettingsSheet(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .navigationBarsPadding()
                     .verticalScroll(scrollState)
                     .padding(horizontal = 20.dp)
-                    .padding(top = 8.dp, bottom = 26.dp),
+                    .padding(top = 8.dp, bottom = 22.dp),
             ) {
                 SectionLabel("Malzeme")
                 Spacer(Modifier.height(6.dp))
@@ -851,6 +857,12 @@ fun TesbihSettingsSheet(
                         hapticsLevel = hapticsLevel,
                         onToggle = { onSetWearEnabled(!wearEnabled) },
                     )
+                    WearPatinaStatusRow(
+                        material = material,
+                        wearLifetime = wearLifetime,
+                        wearSeed = wearSeed,
+                        wearEnabled = wearEnabled,
+                    )
                 }
 
                 Spacer(Modifier.height(16.dp))
@@ -876,9 +888,13 @@ fun TesbihSettingsSheet(
                     )
                 }
 
-                Spacer(Modifier.height(14.dp))
-                DailyTotalSummary(dailyTotal = dailyTotal)
+                Spacer(Modifier.height(16.dp))
+                SettingsGroupLabel("Özet")
                 Spacer(Modifier.height(8.dp))
+                DailyTotalSummary(
+                    dailyTotal = dailyTotal,
+                    selectedMaterialTotal = wearLifetime,
+                )
             }
         }
     }
@@ -1399,6 +1415,113 @@ private fun ToggleSettingRow(
 }
 
 @Composable
+private fun WearPatinaStatusRow(
+    material: BeadMaterial,
+    wearLifetime: Long,
+    wearSeed: Long,
+    wearEnabled: Boolean,
+) {
+    val palette = TesbihTheme.palette
+    val reducedMotion = rememberReducedMotion()
+    val summary = remember(wearLifetime, wearSeed) {
+        wearSummary(lifetimeTotal = wearLifetime, materialSeed = wearSeed)
+    }
+    // Disabled wear keeps the row visible but dimmed; graphicsLayer keeps the
+    // fade on the GPU without triggering relayout.
+    val contentAlpha by animateFloatAsState(
+        targetValue = if (wearEnabled) 1f else 0.45f,
+        animationSpec = tween(
+            durationMillis = if (reducedMotion) 0 else 180,
+            easing = FastOutSlowInEasing,
+        ),
+        label = "wearPatinaAlpha",
+    )
+    val progress by animateFloatAsState(
+        targetValue = summary.progress,
+        animationSpec = tween(
+            durationMillis = if (reducedMotion) 0 else 180,
+            easing = FastOutSlowInEasing,
+        ),
+        label = "wearPatinaProgress",
+    )
+    val statusLabel = if (summary.hasWear) {
+        "${summary.levelLabel} · ${summary.percentLabel}"
+    } else {
+        "Henüz aşınma yok"
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .graphicsLayer { alpha = contentAlpha }
+            .padding(start = 50.dp, end = 14.dp, bottom = 12.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = material.displayName,
+                style = TextStyle(
+                    fontSize = 15.sp,
+                    lineHeight = 20.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = palette.textSecondary,
+                ),
+                modifier = Modifier.weight(1f),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Spacer(Modifier.width(8.dp))
+            Text(
+                text = statusLabel,
+                style = TextStyle(
+                    fontSize = 14.sp,
+                    lineHeight = 18.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = palette.textPrimary,
+                    fontFeatureSettings = "tnum",
+                ),
+                maxLines = 1,
+            )
+        }
+        Spacer(Modifier.height(6.dp))
+        // Track uses palette.outline so it stays visible on the pure-black OLED
+        // surface; the fill scales on the GPU to avoid per-count relayout.
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(4.dp)
+                .clip(RoundedCornerShape(2.dp))
+                .background(palette.outline),
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(4.dp)
+                    .graphicsLayer {
+                        scaleX = progress.coerceIn(0f, 1f)
+                        transformOrigin = TransformOrigin(0f, 0.5f)
+                    }
+                    .background(palette.accent, RoundedCornerShape(2.dp)),
+            )
+        }
+        if (!wearEnabled) {
+            Spacer(Modifier.height(6.dp))
+            Text(
+                text = "Sayaçlar korunur",
+                style = TextStyle(
+                    fontSize = 14.sp,
+                    lineHeight = 18.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = palette.textSecondary,
+                ),
+            )
+        }
+    }
+}
+
+@Composable
 private fun HapticsLevelRow(
     level: HapticsLevel,
     leadingGlyph: TesbihGlyph,
@@ -1493,50 +1616,91 @@ private fun HapticsLevelRow(
 }
 
 @Composable
-private fun DailyTotalSummary(dailyTotal: Int) {
+private fun DailyTotalSummary(
+    dailyTotal: Int,
+    selectedMaterialTotal: Long,
+) {
     val palette = TesbihTheme.palette
     val shape = RoundedCornerShape(14.dp)
-    Row(
+    Column(
         modifier = Modifier
             .fillMaxWidth()
             .clip(shape)
             .background(palette.surfaceRaised)
             .border(1.dp, palette.outlineStrong, shape)
-            .padding(horizontal = 16.dp, vertical = 12.dp),
-        verticalAlignment = Alignment.CenterVertically,
+            .padding(horizontal = 16.dp, vertical = 14.dp),
     ) {
-        Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = "Bugünkü Toplam",
-                style = TextStyle(
-                    fontSize = 16.sp,
-                    lineHeight = 22.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = palette.textPrimary,
-                ),
-            )
-            Spacer(Modifier.height(2.dp))
-            Text(
-                text = "Sıfırlama günlük toplamı etkilemez.",
-                style = TextStyle(
-                    fontSize = 15.sp,
-                    lineHeight = 20.sp,
-                    fontWeight = FontWeight.Medium,
-                    color = palette.textSecondary,
-                ),
-            )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "Bugünkü Toplam",
+                    style = TextStyle(
+                        fontSize = 16.sp,
+                        lineHeight = 22.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = palette.textPrimary,
+                    ),
+                )
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    text = "Sıfırlama günlük toplamı etkilemez.",
+                    style = TextStyle(
+                        fontSize = 15.sp,
+                        lineHeight = 20.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = palette.textSecondary,
+                    ),
+                )
+            }
+            Spacer(Modifier.width(12.dp))
+            Row {
+                Text(
+                    text = dailyTotal.toString(),
+                    style = TextStyle(
+                        fontSize = 28.sp,
+                        lineHeight = 34.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = palette.accent,
+                        fontFeatureSettings = "tnum",
+                    ),
+                    modifier = Modifier.alignByBaseline(),
+                    maxLines = 1,
+                    softWrap = false,
+                )
+                Spacer(Modifier.width(4.dp))
+                Text(
+                    text = "bugün",
+                    style = TextStyle(
+                        fontSize = 13.sp,
+                        lineHeight = 16.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = palette.textSecondary,
+                    ),
+                    modifier = Modifier.alignByBaseline(),
+                    maxLines = 1,
+                )
+            }
         }
-        Spacer(Modifier.width(12.dp))
+        Spacer(Modifier.height(10.dp))
+        HorizontalDivider(
+            thickness = 1.dp,
+            color = palette.outline,
+        )
+        Spacer(Modifier.height(10.dp))
         Text(
-            text = dailyTotal.toString(),
+            text = "Seçili malzeme toplamı: $selectedMaterialTotal",
             style = TextStyle(
-                fontSize = 28.sp,
-                lineHeight = 34.sp,
-                fontWeight = FontWeight.Bold,
-                color = palette.accent,
+                fontSize = 15.sp,
+                lineHeight = 20.sp,
+                fontWeight = FontWeight.Medium,
+                color = palette.textSecondary,
                 fontFeatureSettings = "tnum",
             ),
             maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
         )
     }
 }
