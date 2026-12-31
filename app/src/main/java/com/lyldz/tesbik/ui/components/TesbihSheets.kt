@@ -1168,18 +1168,29 @@ private fun BeadCutOptionRow(
             modifier = Modifier.size(32.dp),
         )
         Spacer(Modifier.width(12.dp))
-        Text(
-            text = beadCut.displayName,
-            style = TextStyle(
-                fontSize = 18.sp,
-                lineHeight = 24.sp,
-                fontWeight = FontWeight.SemiBold,
-                color = palette.textPrimary,
-            ),
-            modifier = Modifier.weight(1f),
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = beadCut.displayName,
+                style = TextStyle(
+                    fontSize = 18.sp,
+                    lineHeight = 22.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = palette.textPrimary,
+                ),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                text = beadCut.description,
+                style = TextStyle(
+                    fontSize = 12.sp,
+                    lineHeight = 16.sp,
+                    color = palette.textSecondary,
+                ),
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
         if (selected) {
             Spacer(Modifier.width(8.dp))
             TesbihGlyphIcon(

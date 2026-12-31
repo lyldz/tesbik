@@ -35,6 +35,7 @@ import com.lyldz.tesbik.domain.BeadWearModel
 import com.lyldz.tesbik.domain.TesbihRoundModel
 import com.lyldz.tesbik.domain.WearMark
 import com.lyldz.tesbik.domain.WearMarkKind
+import com.lyldz.tesbik.physics.BeadRotationState
 import com.lyldz.tesbik.physics.PhysicsDrawFrame
 import com.lyldz.tesbik.physics.PhysicsEvent
 import com.lyldz.tesbik.physics.RopeCurveMath
@@ -44,7 +45,9 @@ import com.lyldz.tesbik.ui.theme.TesbihPalette
 import com.lyldz.tesbik.ui.theme.WearProfile
 import com.lyldz.tesbik.ui.theme.rememberReducedMotion
 import com.lyldz.tesbik.ui.theme.wearProfileFor
+import kotlin.math.PI
 import kotlin.math.abs
+import kotlin.math.asin
 import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.floor
@@ -192,6 +195,7 @@ private class StrandRenderCache(
     // allocation).
     val beadClipPath = Path()
     val beadWearClipPath = Path()
+    val beadWearMarkPath = Path()
     val beadBandPath = Path()
     val beadFinePath = Path()
     val beadWispPath = Path()
@@ -606,6 +610,7 @@ private class WearPathEntry(
 
 private class WearGeometry(
     val entries: List<WearPathEntry>,
+    val marks: List<WearMark>,
 )
 
 private class WearStyle(
@@ -705,6 +710,7 @@ fun TesbihBeadCanvas(
     wearAlgorithmVersion: Int = BeadWearModel.WEAR_ALGORITHM_VERSION,
     lightFromRight: Boolean = true,
     beadCut: BeadCut = BeadCut.KURE,
+    hitTargets: StrandHitTargets? = null,
 ) {
     val currentOnEvents by rememberUpdatedState(onPhysicsEvents)
     val latestWearSeed = rememberUpdatedState(wearSeed)
@@ -876,6 +882,7 @@ fun TesbihBeadCanvas(
                     lightSign = lightSign,
                     renderCache = renderCache,
                     beadCut = beadCut,
+                    hitTargets = hitTargets,
                 )
             }
         }
@@ -1046,7 +1053,7 @@ private fun buildWearGeometry(
             }
         }
     }
-    return WearGeometry(entries)
+    return WearGeometry(entries, marks)
 }
 
 private fun addWearStroke(path: Path, mark: WearMark, r: Float) {
@@ -1109,6 +1116,7 @@ private fun DrawScope.drawBeadWear(
     lightSign: Float,
     beadCut: BeadCut,
     tiltDeg: Float,
+    yaw: Float = 0f,
 ) {
     val profile = frame.profile ?: return
     val style = frame.style ?: return
@@ -1176,24 +1184,58 @@ private fun DrawScope.drawBeadWear(
                 alpha = (profile.edgeWear * 0.88f * surface).coerceIn(0f, 1f),
             )
             if (geometry != null) {
-                if (beadCut == BeadCut.KURE) {
-                    drawWearGeometry(geometry, profile, style, alpha)
+                val safeYaw = BeadRotationState.wrapAngleRad(yaw)
+                val isRotated = abs(safeYaw) > 0.002f
+                if (!isRotated) {
+                    if (beadCut == BeadCut.KURE) {
+                        drawWearGeometry(geometry, profile, style, alpha)
+                    } else {
+                        // Wear marks are generated in the unit-circle frame:
+                        // compress the narrow axis and rotate the mark paths with
+                        // the bead silhouette, while the light wash above stays in
+                        // the global key-light frame.
+                        rotate(
+                            degrees = BeadCutGeometry.rotationDegrees(tiltDeg),
+                            pivot = Offset.Zero,
+                        ) {
+                            scale(
+                                scaleX = BeadCutGeometry.wearScaleX(beadCut),
+                                scaleY = 1f,
+                                pivot = Offset.Zero,
+                            ) {
+                                drawWearGeometry(geometry, profile, style, alpha)
+                            }
+                        }
+                    }
                 } else {
-                    // Wear marks are generated in the unit-circle frame:
-                    // compress the narrow axis and rotate the mark paths with
-                    // the bead silhouette, while the light wash above stays in
-                    // the global key-light frame.
+                    val scaleX = BeadCutGeometry.wearScaleX(beadCut)
                     rotate(
                         degrees = BeadCutGeometry.rotationDegrees(tiltDeg),
                         pivot = Offset.Zero,
                     ) {
-                        scale(
-                            scaleX = BeadCutGeometry.wearScaleX(beadCut),
-                            scaleY = 1f,
-                            pivot = Offset.Zero,
-                        ) {
-                            drawWearGeometry(geometry, profile, style, alpha)
-                        }
+                        drawRotatedWearMarks(
+                            marks = geometry.marks,
+                            r = r,
+                            scaleX = scaleX,
+                            yaw = safeYaw,
+                            phiOffset = 0f,
+                            profile = profile,
+                            style = style,
+                            alpha = alpha,
+                            scratchPath = drawCache.beadWearMarkPath,
+                        )
+                        // Deterministic back-side patina wraps in when turned past 90 deg.
+                        drawRotatedWearMarks(
+                            marks = geometry.marks,
+                            r = r,
+                            scaleX = scaleX,
+                            yaw = safeYaw,
+                            phiOffset = PI.toFloat(),
+                            profile = profile,
+                            style = style,
+                            alpha = alpha * 0.90f,
+                            scratchPath = drawCache.beadWearMarkPath,
+                        )
                     }
                 }
             }
@@ -1276,6 +1318,135 @@ private fun DrawScope.drawWearGeometry(
     }
 }
 
+private fun DrawScope.drawRotatedWearMarks(
+    marks: List<WearMark>,
+    r: Float,
+    scaleX: Float,
+    yaw: Float,
+    phiOffset: Float,
+    profile: WearProfile,
+    style: WearStyle,
+    alpha: Float,
+    scratchPath: Path,
+) {
+    val rx = r * scaleX
+    for (i in marks.indices) {
+        val mark = marks[i]
+        val markPhi = asin(mark.x.coerceIn(-0.98f, 0.98f)) + phiOffset
+        val z = BeadRotationState.projectedCos(markPhi, yaw)
+        val fade = BeadRotationState.limbFade(z)
+        if (fade <= 0.002f) continue
+        val markAlpha = alpha * fade * if (mark.exposure >= 0.55f) 1f else 0.45f
+        when (mark.kind) {
+            WearMarkKind.SCRATCH, WearMarkKind.CRACK -> {
+                val sPhi = asin(mark.x.coerceIn(-0.98f, 0.98f)) + phiOffset
+                val cPhi = asin(mark.controlX.coerceIn(-0.98f, 0.98f)) + phiOffset
+                val ePhi = asin(mark.endX.coerceIn(-0.98f, 0.98f)) + phiOffset
+                val sx = BeadRotationState.projectedSin(sPhi, yaw) * rx
+                val sy = mark.y * r
+                val cx = BeadRotationState.projectedSin(cPhi, yaw) * rx
+                val cy = mark.controlY * r
+                val ex = BeadRotationState.projectedSin(ePhi, yaw) * rx
+                val ey = mark.endY * r
+                scratchPath.reset()
+                scratchPath.moveTo(sx, sy)
+                scratchPath.cubicTo(
+                    sx + (2f / 3f) * (cx - sx),
+                    sy + (2f / 3f) * (cy - sy),
+                    ex + (2f / 3f) * (cx - ex),
+                    ey + (2f / 3f) * (cy - ey),
+                    ex,
+                    ey,
+                )
+                if (mark.kind == WearMarkKind.CRACK) {
+                    drawPath(
+                        path = scratchPath,
+                        color = profile.crackColor,
+                        alpha = (markAlpha * 0.80f).coerceIn(0f, 1f),
+                        style = style.crackStroke,
+                    )
+                } else {
+                    drawPath(
+                        path = scratchPath,
+                        color = profile.scratchColor,
+                        alpha = (markAlpha * 0.70f).coerceIn(0f, 1f),
+                        style = style.scratchStroke,
+                    )
+                }
+            }
+            WearMarkKind.CHIP, WearMarkKind.FLAKE, WearMarkKind.PEEL, WearMarkKind.STAIN -> {
+                val vertices = when (mark.kind) {
+                    WearMarkKind.CHIP -> 5
+                    WearMarkKind.FLAKE -> 7
+                    WearMarkKind.PEEL -> 8
+                    else -> 11
+                }
+                val angular = mark.kind == WearMarkKind.CHIP
+                val cx = BeadRotationState.projectedSin(markPhi, yaw) * rx
+                val cy = mark.y * r
+                val radius = mark.radius * r
+                val cosR = cos(mark.rotation)
+                val sinR = sin(mark.rotation)
+                val foreshortenX = z * scaleX
+                scratchPath.reset()
+                for (v in 0 until vertices) {
+                    val theta = (v.toFloat() / vertices) * (Math.PI.toFloat() * 2f)
+                    val wobble = if (angular) {
+                        0.72f + 0.34f * sin(mark.shapeSeed * 17.31f + v * 5.17f)
+                    } else {
+                        0.86f + 0.16f * sin(mark.shapeSeed * 12.9898f + v * 4.1414f)
+                    }
+                    val lx = cos(theta) * radius * wobble
+                    val ly = sin(theta) * radius * mark.elongation * wobble
+                    val px = cx + (lx * cosR - ly * sinR) * foreshortenX
+                    val py = cy + lx * sinR + ly * cosR
+                    if (v == 0) scratchPath.moveTo(px, py) else scratchPath.lineTo(px, py)
+                }
+                scratchPath.close()
+                when (mark.kind) {
+                    WearMarkKind.STAIN -> drawPath(
+                        path = scratchPath,
+                        color = profile.stainColor,
+                        alpha = (markAlpha * 0.42f).coerceIn(0f, 1f),
+                    )
+                    WearMarkKind.PEEL -> drawPath(
+                        path = scratchPath,
+                        color = profile.peelColor,
+                        alpha = (markAlpha * 0.78f).coerceIn(0f, 1f),
+                    )
+                    WearMarkKind.FLAKE -> {
+                        drawPath(
+                            path = scratchPath,
+                            color = profile.flakeColor,
+                            alpha = (markAlpha * 0.80f).coerceIn(0f, 1f),
+                        )
+                        drawPath(
+                            path = scratchPath,
+                            color = profile.edgeTint,
+                            alpha = (markAlpha * 0.55f).coerceIn(0f, 1f),
+                            style = style.patchEdgeStroke,
+                        )
+                    }
+                    WearMarkKind.CHIP -> {
+                        drawPath(
+                            path = scratchPath,
+                            color = profile.chipColor,
+                            alpha = (markAlpha * 0.88f).coerceIn(0f, 1f),
+                        )
+                        drawPath(
+                            path = scratchPath,
+                            color = profile.edgeTint,
+                            alpha = (markAlpha * 0.62f).coerceIn(0f, 1f),
+                            style = style.patchEdgeStroke,
+                        )
+                    }
+                    else -> Unit
+                }
+            }
+        }
+    }
+}
+
 private fun DrawScope.drawBeadWithWear(
     cx: Float,
     cy: Float,
@@ -1290,13 +1461,14 @@ private fun DrawScope.drawBeadWithWear(
     lightSign: Float = 1f,
     beadCut: BeadCut = BeadCut.KURE,
     tiltDeg: Float = 0f,
+    yaw: Float = 0f,
 ) {
     val shade = depthShade.coerceIn(0f, 1f)
     val illumination = (1.10f - 0.45f * shade).coerceIn(0.80f, 1.10f)
     if (!frame.active) {
         drawBeadBody(
             cx, cy, r, palette, bodySeed, 1f, illumination, lightSign, drawCache,
-            beadCut = beadCut, tiltDeg = tiltDeg,
+            beadCut = beadCut, tiltDeg = tiltDeg, yaw = yaw,
         )
         drawDepthShade(cx, cy, r, shade, beadCut, tiltDeg, drawCache)
         return
@@ -1305,7 +1477,7 @@ private fun DrawScope.drawBeadWithWear(
     if (profile == null) {
         drawBeadBody(
             cx, cy, r, palette, bodySeed, 1f, illumination, lightSign, drawCache,
-            beadCut = beadCut, tiltDeg = tiltDeg,
+            beadCut = beadCut, tiltDeg = tiltDeg, yaw = yaw,
         )
         drawDepthShade(cx, cy, r, shade, beadCut, tiltDeg, drawCache)
         return
@@ -1345,7 +1517,7 @@ private fun DrawScope.drawBeadWithWear(
         .coerceIn(0.05f, 1f)
     drawBeadBody(
         cx, cy, r, palette, bodySeed, glossFactor, illumination, lightSign, drawCache,
-        beadCut = beadCut, tiltDeg = tiltDeg,
+        beadCut = beadCut, tiltDeg = tiltDeg, yaw = yaw,
     )
 
     if (previousStage > 0 && changingStage && frame.crossfade < 1f) {
@@ -1364,6 +1536,7 @@ private fun DrawScope.drawBeadWithWear(
             lightSign = lightSign,
             beadCut = beadCut,
             tiltDeg = tiltDeg,
+            yaw = yaw,
         )
     }
     if (currentStage > 0) {
@@ -1382,6 +1555,7 @@ private fun DrawScope.drawBeadWithWear(
             lightSign = lightSign,
             beadCut = beadCut,
             tiltDeg = tiltDeg,
+            yaw = yaw,
         )
     }
     drawDepthShade(cx, cy, r, shade, beadCut, tiltDeg, drawCache)
@@ -1430,6 +1604,7 @@ private fun DrawScope.drawStrand(
     lightSign: Float,
     renderCache: StrandRenderCache,
     beadCut: BeadCut,
+    hitTargets: StrandHitTargets?,
 ) {
     val w = size.width
     val h = size.height
@@ -1873,6 +2048,35 @@ private fun DrawScope.drawStrand(
     }
 
     // ---- paint -------------------------------------------------------------
+    // Refresh exact rendered hit-boxes for touch-to-spin (zero allocations).
+    if (hitTargets != null) {
+        hitTargets.clear()
+        val beadHitHalfW = max(r * BeadCutGeometry.widthRatio(beadCut) * 1.15f, r * 0.90f)
+        val beadHitHalfH = r * 0.98f
+        val imameHitHalfW = d * ImameGeometry.specFor(beadCut).maxHalfWidthD * 1.15f
+        val imameHitHalfH = d * ImameGeometry.HALF_HEIGHT_D
+        for (idx in 0 until cache.itemCount) {
+            val isImame = cache.itemKind[idx] == ITEM_KIND_IMAME
+            hitTargets.add(
+                cx = cache.itemX[idx],
+                cy = cache.itemY[idx],
+                hitHalfW = if (isImame) imameHitHalfW else beadHitHalfW,
+                hitHalfH = if (isImame) imameHitHalfH else beadHitHalfH,
+                number = cache.itemNumber[idx],
+            )
+        }
+        for (idx in 0 until cache.movingCount) {
+            val isImame = cache.movingKind[idx] == ITEM_KIND_IMAME
+            hitTargets.add(
+                cx = cache.movingX[idx],
+                cy = cache.movingY[idx],
+                hitHalfW = if (isImame) imameHitHalfW else beadHitHalfW,
+                hitHalfH = if (isImame) imameHitHalfH else beadHitHalfH,
+                number = cache.movingNumber[idx],
+            )
+        }
+    }
+
     // 0) cached directional key light, material wash, grain and gloomy side.
     drawRect(brush = backdrop.spotlightBrush, topLeft = Offset.Zero, size = Size(w, h))
     drawRect(brush = backdrop.lightWashBrush, topLeft = Offset.Zero, size = Size(w, h))
@@ -1922,10 +2126,11 @@ private fun DrawScope.drawStrand(
 
     // 3) bead / imame bodies + crossfaded wear overlay + edge depth falloff
     for (idx in 0 until cache.itemCount) {
+        val number = cache.itemNumber[idx]
         drawStrandItem(
             x = cache.itemX[idx],
             y = cache.itemY[idx],
-            number = cache.itemNumber[idx],
+            number = number,
             wearBeadId = cache.itemWearId[idx],
             kind = cache.itemKind[idx],
             tiltDeg = cache.itemTilt[idx],
@@ -1940,13 +2145,15 @@ private fun DrawScope.drawStrand(
             lightSign = lightSign,
             beadCut = beadCut,
             dividerStyle = dividerStyle,
+            yaw = engine.beadRotation.yawOf(number),
         )
     }
     for (idx in 0 until cache.movingCount) {
+        val number = cache.movingNumber[idx]
         drawStrandItem(
             x = cache.movingX[idx],
             y = cache.movingY[idx],
-            number = cache.movingNumber[idx],
+            number = number,
             wearBeadId = cache.movingWearId[idx],
             kind = cache.movingKind[idx],
             tiltDeg = cache.movingTilt[idx],
@@ -1961,6 +2168,7 @@ private fun DrawScope.drawStrand(
             lightSign = lightSign,
             beadCut = beadCut,
             dividerStyle = dividerStyle,
+            yaw = engine.beadRotation.yawOf(number),
         )
     }
 
@@ -2048,6 +2256,7 @@ private fun DrawScope.drawStrandItem(
     lightSign: Float,
     beadCut: BeadCut = BeadCut.KURE,
     dividerStyle: DividerStyle = DividerStyles.KEHRIBAR,
+    yaw: Float = 0f,
 ) {
     val depthShade = depthShadeFor(y, height, gapCenterY)
     if (kind == ITEM_KIND_IMAME) {
@@ -2066,6 +2275,7 @@ private fun DrawScope.drawStrandItem(
                 dividerStyle = dividerStyle,
                 wearFrame = wearFrame,
                 wearBeadId = wearBeadId,
+                yaw = yaw,
             )
         }
     } else {
@@ -2085,6 +2295,7 @@ private fun DrawScope.drawStrandItem(
             lightSign = lightSign,
             beadCut = beadCut,
             tiltDeg = tiltDeg,
+            yaw = yaw,
         )
     }
 }
@@ -2308,7 +2519,7 @@ private fun DrawScope.drawThreadHoleBody(
     lightSign: Float,
     beadCut: BeadCut,
 ) {
-    val boreScale = BeadCutGeometry.poleBoreScale(beadCut)
+    val boreScale = BeadCutGeometry.poleBoreScale(beadCut, isTopPole = !gapBelow)
     val cordW = d * 0.080f * boreScale
     val aoRadius = r * 0.30f
     drawCircle(
@@ -2399,14 +2610,11 @@ private fun DrawScope.drawBeadBody(
     drawCache: StrandRenderCache,
     beadCut: BeadCut = BeadCut.KURE,
     tiltDeg: Float = 0f,
+    yaw: Float = 0f,
 ) {
     val spec = (palette.specularStrength * glossFactor * illumination).coerceIn(0f, 1f)
     val cutScaleX = 0.60f + 0.40f * BeadCutGeometry.widthRatio(beadCut)
-    val rTone = hash01(seed, 11)
-    val rVeinA = hash01(seed, 23)
-    val rVeinB = hash01(seed, 37)
-    val rVeinC = hash01(seed, 53)
-    val rVeinD = hash01(seed, 71)
+    val safeYaw = BeadRotationState.wrapAngleRad(yaw)
     val shape = buildBeadCutPath(
         path = drawCache.beadClipPath,
         cx = cx,
@@ -2418,7 +2626,8 @@ private fun DrawScope.drawBeadBody(
 
     clipPath(shape) {
         // 1) deep body: multi-stop radial gradient with key light from the
-        //    right/upper-right (mirrored in left-hand mode).
+        //    right/upper-right (mirrored in left-hand mode). Lighting stays
+        //    fixed in world space while the bead rotates beneath it.
         drawCircle(
             brush = Brush.radialGradient(
                 0.00f to palette.beadHighlight,
@@ -2434,164 +2643,197 @@ private fun DrawScope.drawBeadBody(
             center = Offset(cx, cy),
         )
 
-        // 2) deterministic tone drift (very slight, never factory-identical)
-        val toneColor = if (rTone > 0.5f) palette.beadToneWarm else palette.beadToneCool
-        val toneAlpha = 0.035f + 0.065f * abs(rTone - 0.5f) * 2f
-        drawCircle(
-            color = toneColor.copy(alpha = toneAlpha),
-            radius = r,
-            center = Offset(cx, cy),
-        )
-        drawCircle(
-            color = if (rTone > 0.5f) palette.beadToneCool.copy(alpha = 0.035f)
-            else palette.beadToneWarm.copy(alpha = 0.035f),
-            radius = r,
-            center = Offset(cx + r * 0.10f * cutScaleX, cy + r * 0.12f),
-        )
+        // 2-3) deterministic tone drift and organic internal structure wrapped
+        //      across 4 cardinal longitudes around the bead's silk axis. At
+        //      yaw == 0 only the front face (index 0) is visible (zero overhead);
+        //      while spinning, at most 2 faces overlap smoothly with spherical
+        //      foreshortening and limb fade so nothing ever pops.
+        val halfPi = (PI * 0.5).toFloat()
+        val spinSpanX = r * BeadCutGeometry.widthRatio(beadCut)
+        val bodyTiltDeg = BeadCutGeometry.rotationDegrees(tiltDeg)
+        rotate(degrees = bodyTiltDeg, pivot = Offset(cx, cy)) {
+            for (face in 0 until 4) {
+                val facePhi = face * halfPi
+                val faceZ = BeadRotationState.projectedCos(facePhi, safeYaw)
+                val faceFade = BeadRotationState.limbFade(faceZ)
+                if (faceFade <= 0.002f) continue
+                val faceShiftX = BeadRotationState.projectedSin(facePhi, safeYaw) * spinSpanX
+                val faceSeed = seed + face * 1009
+                val rTone = hash01(faceSeed, 11)
+                val rVeinA = hash01(faceSeed, 23)
+                val rVeinB = hash01(faceSeed, 37)
+                val rVeinC = hash01(faceSeed, 53)
+                val rVeinD = hash01(faceSeed, 71)
 
-        // 3) organic internal structure: translucent cloud pools, feathered
-        //    marble band and a thin hairline vein — all low-alpha and soft-edged
-        //    so the stone reads natural rather than painted with opaque stripes.
-        if (palette.veinStrength > 0.01f) {
-            val vs = palette.veinStrength
-
-            val cloud1 = Offset(
-                cx + (rVeinA - 0.5f) * r * 0.75f,
-                cy + (rVeinC - 0.5f) * r * 0.70f,
-            )
-            val cloud1R = r * (0.58f + 0.30f * rVeinB)
-            drawCircle(
-                brush = Brush.radialGradient(
-                    0.00f to palette.beadVein.copy(alpha = 0.12f * vs),
-                    0.46f to palette.beadVein.copy(alpha = 0.065f * vs),
-                    1.00f to Color.Transparent,
-                    center = cloud1,
-                    radius = cloud1R,
-                ),
-                radius = cloud1R,
-                center = cloud1,
-            )
-
-            val cloud2 = Offset(
-                cx + (0.35f - rVeinB) * r * 0.85f,
-                cy + (rVeinD - 0.5f) * r * 0.80f,
-            )
-            val cloud2R = r * (0.40f + 0.28f * rVeinD)
-            drawCircle(
-                brush = Brush.radialGradient(
-                    0.00f to palette.beadVeinLight.copy(alpha = 0.14f * vs),
-                    0.50f to palette.beadVeinLight.copy(alpha = 0.06f * vs),
-                    1.00f to Color.Transparent,
-                    center = cloud2,
-                    radius = cloud2R,
-                ),
-                radius = cloud2R,
-                center = cloud2,
-            )
-
-            val lean = -30f + rVeinA * 60f
-            rotate(degrees = lean, pivot = Offset(cx, cy)) {
-                val y0 = cy + (rVeinB - 0.5f) * r * 0.52f
-                val amp = r * (0.15f + 0.17f * rVeinA)
-                val band = drawCache.beadBandPath.also {
-                    it.reset()
-                    it.moveTo(cx - r * 0.92f, y0 + amp * 0.40f)
-                    it.cubicTo(
-                        cx - r * 0.42f, y0 - amp,
-                        cx + r * 0.10f, y0 + amp * 1.15f,
-                        cx + r * 0.94f, y0 - amp * 0.25f,
-                    )
-                }
-                // three stacked feather strokes: wide/very faint -> narrow/slightly stronger
-                drawPath(
-                    path = band,
-                    brush = Brush.linearGradient(
-                        0.00f to Color.Transparent,
-                        0.26f to palette.beadVein.copy(alpha = 0.055f * vs),
-                        0.54f to palette.beadVein.copy(alpha = 0.080f * vs),
-                        0.80f to palette.beadVein.copy(alpha = 0.050f * vs),
-                        1.00f to Color.Transparent,
-                        start = Offset(cx - r, y0),
-                        end = Offset(cx + r, y0),
-                    ),
-                    style = Stroke(width = r * (0.30f + 0.10f * rVeinB), cap = StrokeCap.Round),
+                val toneColor = if (rTone > 0.5f) palette.beadToneWarm else palette.beadToneCool
+                val toneAlpha = (0.035f + 0.065f * abs(rTone - 0.5f) * 2f) * faceFade
+                drawCircle(
+                    color = toneColor.copy(alpha = toneAlpha),
+                    radius = r,
+                    center = Offset(cx + faceShiftX * 0.35f, cy),
                 )
-                drawPath(
-                    path = band,
-                    brush = Brush.linearGradient(
-                        0.00f to Color.Transparent,
-                        0.24f to palette.beadVein.copy(alpha = 0.080f * vs),
-                        0.54f to palette.beadVein.copy(alpha = 0.115f * vs),
-                        0.80f to palette.beadVein.copy(alpha = 0.065f * vs),
-                        1.00f to Color.Transparent,
-                        start = Offset(cx - r, y0),
-                        end = Offset(cx + r, y0),
-                    ),
-                    style = Stroke(width = r * (0.13f + 0.05f * rVeinB), cap = StrokeCap.Round),
+                drawCircle(
+                    color = if (rTone > 0.5f) palette.beadToneCool.copy(alpha = 0.035f * faceFade)
+                    else palette.beadToneWarm.copy(alpha = 0.035f * faceFade),
+                    radius = r,
+                    center = Offset(cx + faceShiftX * 0.50f + r * 0.10f * cutScaleX, cy + r * 0.12f),
                 )
 
-                if (rVeinC > 0.18f) {
-                    val fine = drawCache.beadFinePath.also {
-                        it.reset()
-                        it.moveTo(cx - r * 0.78f, y0 + r * 0.05f)
-                        it.cubicTo(
-                            cx - r * 0.30f, y0 - amp * 0.72f,
-                            cx + r * 0.16f, y0 + amp * 0.82f,
-                            cx + r * 0.72f, y0 - r * 0.02f,
+                if (palette.veinStrength > 0.01f) {
+                    val vs = palette.veinStrength * faceFade
+                    val cloud1Phi = facePhi + (rVeinA - 0.5f) * 0.85f
+                    val cloud1Z = BeadRotationState.projectedCos(cloud1Phi, safeYaw)
+                    val cloud1Fade = BeadRotationState.limbFade(cloud1Z)
+                    if (cloud1Fade > 0.002f) {
+                        val cloud1 = Offset(
+                            cx + BeadRotationState.projectedSin(cloud1Phi, safeYaw) * spinSpanX * 0.88f,
+                            cy + (rVeinC - 0.5f) * r * 0.70f,
+                        )
+                        val cloud1R = r * (0.58f + 0.30f * rVeinB)
+                        drawCircle(
+                            brush = Brush.radialGradient(
+                                0.00f to palette.beadVein.copy(alpha = 0.12f * vs * cloud1Fade),
+                                0.46f to palette.beadVein.copy(alpha = 0.065f * vs * cloud1Fade),
+                                1.00f to Color.Transparent,
+                                center = cloud1,
+                                radius = cloud1R,
+                            ),
+                            radius = cloud1R,
+                            center = cloud1,
                         )
                     }
-                    drawPath(
-                        path = fine,
-                        brush = Brush.linearGradient(
-                            0.00f to Color.Transparent,
-                            0.28f to palette.beadVein.copy(alpha = 0.13f * vs),
-                            0.62f to palette.beadVein.copy(alpha = 0.08f * vs),
-                            1.00f to Color.Transparent,
-                            start = Offset(cx - r * 0.85f, y0),
-                            end = Offset(cx + r * 0.85f, y0),
-                        ),
-                        style = Stroke(width = r * 0.010f, cap = StrokeCap.Round),
-                    )
-                    drawPath(
-                        path = fine,
-                        brush = Brush.linearGradient(
-                            0.00f to Color.Transparent,
-                            0.26f to palette.beadVeinLight.copy(alpha = 0.16f * vs),
-                            0.62f to palette.beadVeinLight.copy(alpha = 0.11f * vs),
-                            1.00f to Color.Transparent,
-                            start = Offset(cx - r * 0.85f, y0 - r * 0.035f),
-                            end = Offset(cx + r * 0.85f, y0 - r * 0.035f),
-                        ),
-                        style = Stroke(
-                            width = r * (0.016f + 0.012f * rVeinD),
-                            cap = StrokeCap.Round,
-                        ),
-                    )
-                }
 
-                if (rVeinC > 0.42f) {
-                    val y1 = cy + (0.5f - rVeinB) * r * 0.84f
-                    val wisp = drawCache.beadWispPath.also {
-                        it.reset()
-                        it.moveTo(cx - r * 0.60f, y1 - r * 0.10f)
-                        it.cubicTo(
-                            cx - r * 0.22f, y1 + r * 0.22f,
-                            cx + r * 0.22f, y1 - r * 0.24f,
-                            cx + r * 0.66f, y1 + r * 0.08f,
+                    val cloud2Phi = facePhi + (0.35f - rVeinB) * 0.95f
+                    val cloud2Z = BeadRotationState.projectedCos(cloud2Phi, safeYaw)
+                    val cloud2Fade = BeadRotationState.limbFade(cloud2Z)
+                    if (cloud2Fade > 0.002f) {
+                        val cloud2 = Offset(
+                            cx + BeadRotationState.projectedSin(cloud2Phi, safeYaw) * spinSpanX * 0.92f,
+                            cy + (rVeinD - 0.5f) * r * 0.80f,
+                        )
+                        val cloud2R = r * (0.40f + 0.28f * rVeinD)
+                        drawCircle(
+                            brush = Brush.radialGradient(
+                                0.00f to palette.beadVeinLight.copy(alpha = 0.14f * vs * cloud2Fade),
+                                0.50f to palette.beadVeinLight.copy(alpha = 0.06f * vs * cloud2Fade),
+                                1.00f to Color.Transparent,
+                                center = cloud2,
+                                radius = cloud2R,
+                            ),
+                            radius = cloud2R,
+                            center = cloud2,
                         )
                     }
-                    drawPath(
-                        path = wisp,
-                        brush = Brush.linearGradient(
-                            0.00f to Color.Transparent,
-                            0.30f to palette.beadVeinLight.copy(alpha = 0.11f * vs),
-                            0.64f to palette.beadVeinLight.copy(alpha = 0.07f * vs),
-                            1.00f to Color.Transparent,
-                            start = Offset(cx - r * 0.66f, y1),
-                            end = Offset(cx + r * 0.70f, y1),
-                        ),
-                        style = Stroke(width = r * (0.10f + 0.05f * rVeinA), cap = StrokeCap.Round),
-                    )
+
+                    val foreshortenX = faceZ.coerceIn(0.08f, 1f)
+                    translate(left = faceShiftX * 0.92f, top = 0f) {
+                        scale(scaleX = foreshortenX, scaleY = 1f, pivot = Offset(cx, cy)) {
+                            val lean = -30f + rVeinA * 60f
+                            rotate(degrees = lean, pivot = Offset(cx, cy)) {
+                                val y0 = cy + (rVeinB - 0.5f) * r * 0.52f
+                                val amp = r * (0.15f + 0.17f * rVeinA)
+                                val band = drawCache.beadBandPath.also {
+                                    it.reset()
+                                    it.moveTo(cx - r * 0.92f, y0 + amp * 0.40f)
+                                    it.cubicTo(
+                                        cx - r * 0.42f, y0 - amp,
+                                        cx + r * 0.10f, y0 + amp * 1.15f,
+                                        cx + r * 0.94f, y0 - amp * 0.25f,
+                                    )
+                                }
+                                drawPath(
+                                    path = band,
+                                    brush = Brush.linearGradient(
+                                        0.00f to Color.Transparent,
+                                        0.26f to palette.beadVein.copy(alpha = 0.055f * vs),
+                                        0.54f to palette.beadVein.copy(alpha = 0.080f * vs),
+                                        0.80f to palette.beadVein.copy(alpha = 0.050f * vs),
+                                        1.00f to Color.Transparent,
+                                        start = Offset(cx - r, y0),
+                                        end = Offset(cx + r, y0),
+                                    ),
+                                    style = Stroke(width = r * (0.30f + 0.10f * rVeinB), cap = StrokeCap.Round),
+                                )
+                                drawPath(
+                                    path = band,
+                                    brush = Brush.linearGradient(
+                                        0.00f to Color.Transparent,
+                                        0.24f to palette.beadVein.copy(alpha = 0.080f * vs),
+                                        0.54f to palette.beadVein.copy(alpha = 0.115f * vs),
+                                        0.80f to palette.beadVein.copy(alpha = 0.065f * vs),
+                                        1.00f to Color.Transparent,
+                                        start = Offset(cx - r, y0),
+                                        end = Offset(cx + r, y0),
+                                    ),
+                                    style = Stroke(width = r * (0.13f + 0.05f * rVeinB), cap = StrokeCap.Round),
+                                )
+
+                                if (rVeinC > 0.18f) {
+                                    val fine = drawCache.beadFinePath.also {
+                                        it.reset()
+                                        it.moveTo(cx - r * 0.78f, y0 + r * 0.05f)
+                                        it.cubicTo(
+                                            cx - r * 0.30f, y0 - amp * 0.72f,
+                                            cx + r * 0.16f, y0 + amp * 0.82f,
+                                            cx + r * 0.72f, y0 - r * 0.02f,
+                                        )
+                                    }
+                                    drawPath(
+                                        path = fine,
+                                        brush = Brush.linearGradient(
+                                            0.00f to Color.Transparent,
+                                            0.28f to palette.beadVein.copy(alpha = 0.13f * vs),
+                                            0.62f to palette.beadVein.copy(alpha = 0.08f * vs),
+                                            1.00f to Color.Transparent,
+                                            start = Offset(cx - r * 0.85f, y0),
+                                            end = Offset(cx + r * 0.85f, y0),
+                                        ),
+                                        style = Stroke(width = r * 0.010f, cap = StrokeCap.Round),
+                                    )
+                                    drawPath(
+                                        path = fine,
+                                        brush = Brush.linearGradient(
+                                            0.00f to Color.Transparent,
+                                            0.26f to palette.beadVeinLight.copy(alpha = 0.16f * vs),
+                                            0.62f to palette.beadVeinLight.copy(alpha = 0.11f * vs),
+                                            1.00f to Color.Transparent,
+                                            start = Offset(cx - r * 0.85f, y0 - r * 0.035f),
+                                            end = Offset(cx + r * 0.85f, y0 - r * 0.035f),
+                                        ),
+                                        style = Stroke(
+                                            width = r * (0.016f + 0.012f * rVeinD),
+                                            cap = StrokeCap.Round,
+                                        ),
+                                    )
+                                }
+
+                                if (rVeinC > 0.42f) {
+                                    val y1 = cy + (0.5f - rVeinB) * r * 0.84f
+                                    val wisp = drawCache.beadWispPath.also {
+                                        it.reset()
+                                        it.moveTo(cx - r * 0.60f, y1 - r * 0.10f)
+                                        it.cubicTo(
+                                            cx - r * 0.22f, y1 + r * 0.22f,
+                                            cx + r * 0.22f, y1 - r * 0.24f,
+                                            cx + r * 0.66f, y1 + r * 0.08f,
+                                        )
+                                    }
+                                    drawPath(
+                                        path = wisp,
+                                        brush = Brush.linearGradient(
+                                            0.00f to Color.Transparent,
+                                            0.30f to palette.beadVeinLight.copy(alpha = 0.11f * vs),
+                                            0.64f to palette.beadVeinLight.copy(alpha = 0.07f * vs),
+                                            1.00f to Color.Transparent,
+                                            start = Offset(cx - r * 0.66f, y1),
+                                            end = Offset(cx + r * 0.70f, y1),
+                                        ),
+                                        style = Stroke(width = r * (0.10f + 0.05f * rVeinA), cap = StrokeCap.Round),
+                                    )
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -3384,6 +3626,7 @@ private fun DrawScope.drawImame(
     dividerStyle: DividerStyle,
     wearFrame: WearFrame,
     wearBeadId: Int,
+    yaw: Float = 0f,
 ) {
     val spec = ImameGeometry.specFor(beadCut)
     val halfHeight = d * ImameGeometry.HEIGHT_RATIO * 0.5f
@@ -3446,38 +3689,54 @@ private fun DrawScope.drawImame(
             size = clipSize,
         )
 
-        // 4) Material veins aligned with the turned axis (stronger on Kuka,
-        //    Abanoz, Yesim and Firuze; subtle on Oltu/Inci).
+        // 4) Material veins wrapped around the turned axis so spinning the
+        //    imame visibly turns its wood/amber grain beneath the fixed light.
         if (palette.veinStrength > 0.01f) {
-            val vs = palette.veinStrength
-            val veinA = drawCache.imameVeinAPath.also {
-                it.reset()
-                it.moveTo(cx - bellyHw * 0.28f, top + d * 0.38f)
-                it.cubicTo(
-                    cx - bellyHw * 0.56f, top + d * 0.62f,
-                    cx - bellyHw * 0.02f, top + d * 0.92f,
-                    cx - bellyHw * 0.36f, top + d * 1.26f,
-                )
+            val safeYaw = BeadRotationState.wrapAngleRad(yaw)
+            val halfPi = (PI * 0.5).toFloat()
+            for (face in 0 until 4) {
+                val facePhi = face * halfPi
+                val faceZ = BeadRotationState.projectedCos(facePhi, safeYaw)
+                val faceFade = BeadRotationState.limbFade(faceZ)
+                if (faceFade <= 0.002f) continue
+                val vs = palette.veinStrength * faceFade
+                val shiftX = BeadRotationState.projectedSin(facePhi, safeYaw) * bellyHw * 0.85f
+                val foreshorten = faceZ.coerceIn(0.12f, 1f)
+                translate(left = shiftX, top = 0f) {
+                    scale(scaleX = foreshorten, scaleY = 1f, pivot = Offset(cx, cy)) {
+                        val veinA = drawCache.imameVeinAPath.also {
+                            it.reset()
+                            val drift = if (face % 2 == 0) -0.28f else 0.14f
+                            it.moveTo(cx + bellyHw * drift, top + d * 0.38f)
+                            it.cubicTo(
+                                cx + bellyHw * (drift - 0.28f), top + d * 0.62f,
+                                cx + bellyHw * (drift + 0.26f), top + d * 0.92f,
+                                cx + bellyHw * (drift - 0.08f), top + d * 1.26f,
+                            )
+                        }
+                        drawPath(
+                            path = veinA,
+                            color = palette.beadVein.copy(alpha = (0.24f * vs).coerceIn(0f, 1f)),
+                            style = drawCache.imameVeinStrokeA,
+                        )
+                        val veinB = drawCache.imameVeinBPath.also {
+                            it.reset()
+                            val drift = if (face % 2 == 0) 0.34f else -0.22f
+                            it.moveTo(cx + bellyHw * drift, top + d * 0.42f)
+                            it.cubicTo(
+                                cx + bellyHw * (drift - 0.26f), top + d * 0.68f,
+                                cx + bellyHw * (drift + 0.24f), top + d * 0.96f,
+                                cx + bellyHw * (drift - 0.18f), top + d * 1.28f,
+                            )
+                        }
+                        drawPath(
+                            path = veinB,
+                            color = palette.beadVeinLight.copy(alpha = (0.20f * vs).coerceIn(0f, 1f)),
+                            style = drawCache.imameVeinStrokeB,
+                        )
+                    }
+                }
             }
-            drawPath(
-                path = veinA,
-                color = palette.beadVein.copy(alpha = (0.24f * vs).coerceIn(0f, 1f)),
-                style = drawCache.imameVeinStrokeA,
-            )
-            val veinB = drawCache.imameVeinBPath.also {
-                it.reset()
-                it.moveTo(cx + bellyHw * 0.34f, top + d * 0.42f)
-                it.cubicTo(
-                    cx + bellyHw * 0.08f, top + d * 0.68f,
-                    cx + bellyHw * 0.58f, top + d * 0.96f,
-                    cx + bellyHw * 0.16f, top + d * 1.28f,
-                )
-            }
-            drawPath(
-                path = veinB,
-                color = palette.beadVeinLight.copy(alpha = (0.20f * vs).coerceIn(0f, 1f)),
-                style = drawCache.imameVeinStrokeB,
-            )
         }
 
         // 5) Curved turning grooves / barrel bevel highlights.

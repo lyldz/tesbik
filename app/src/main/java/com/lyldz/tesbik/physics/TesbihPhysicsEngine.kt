@@ -233,6 +233,8 @@ class TesbihPhysicsEngine {
 
     /** Pure 1D flexible rope model owned by the engine. */
     val rope: RopeString = RopeString()
+    /** Per-bead axial rotation simulation owned by the engine. */
+    val beadRotation: BeadRotationState = BeadRotationState()
     private val ropeSample = RopeCurveSample(rope.nodeCount)
     private var viewportHeightD: Float = DEFAULT_VIEWPORT_HEIGHT_D
     private var gapCenterFraction: Float = DEFAULT_GAP_CENTER_FRACTION
@@ -502,6 +504,7 @@ class TesbihPhysicsEngine {
         }
         updateRopeDrive()
         rope.stepFrame(dt)
+        beadRotation.step(dt)
         return events
     }
 
@@ -603,6 +606,7 @@ class TesbihPhysicsEngine {
         landingSlideD = 0f
         landingSlideVelocityD = 0f
         rope.reset()
+        beadRotation.cancelDragSpin()
     }
 
     /**

@@ -7,8 +7,9 @@ class BeadCutPreferencesTest {
 
     @Test
     fun defaultBeadCutIsKureForUiAndStoredState() {
+        assertEquals(4, BeadCut.values().size)
         assertEquals(BeadCut.KURE, BeadCut.values().first())
-        assertEquals("Küre", BeadCut.KURE.displayName)
+        assertEquals("Küre (Yuvarlak)", BeadCut.KURE.displayName)
         val uiState = TesbihUiState(
             activeZikir = TesbihPresets.PRESETS.first(),
             zikirs = TesbihPresets.PRESETS,
@@ -22,6 +23,7 @@ class BeadCutPreferencesTest {
         assertEquals("KURE", beadCutPreferenceName(BeadCut.KURE))
         assertEquals("ARPA", beadCutPreferenceName(BeadCut.ARPA))
         assertEquals("KAPSUL", beadCutPreferenceName(BeadCut.KAPSUL))
+        assertEquals("DAMLA", beadCutPreferenceName(BeadCut.DAMLA))
         for (cut in BeadCut.values()) {
             assertEquals(cut, parseBeadCutPreference(beadCutPreferenceName(cut)))
         }
@@ -48,8 +50,12 @@ class BeadCutPreferencesTest {
 
     @Test
     fun labelsMatchTurkishCutNames() {
-        assertEquals("Küre", BeadCut.KURE.displayName)
-        assertEquals("Arpa Kesim", BeadCut.ARPA.displayName)
-        assertEquals("Kapsül (Beyzi) Kesim", BeadCut.KAPSUL.displayName)
+        assertEquals("Küre (Yuvarlak)", BeadCut.KURE.displayName)
+        assertEquals("Arpa", BeadCut.ARPA.displayName)
+        assertEquals("Kapsül / Beyzi", BeadCut.KAPSUL.displayName)
+        assertEquals("Damla", BeadCut.DAMLA.displayName)
+        for (cut in BeadCut.values()) {
+            assert(cut.description.isNotBlank())
+        }
     }
 }
