@@ -35,11 +35,15 @@ class RopeStringPhysicsTest {
     }
 
     @Test
-    fun restStateIsNaturallyCurvedNotStraightAndHasNoJitter() {
+    fun restStateIsTautWithSubtleNaturalBowAndHasNoJitter() {
         val rope = RopeString()
         assertTrue("node count must sit in 24..32", rope.nodeCount in 24..32)
         assertEquals(0f, rope.restXD(0), 1e-6f)
         assertEquals(0f, rope.restXD(rope.nodeCount - 1), 1e-6f)
+        assertTrue(
+            "rest bow must stay a subtle taut-strand curve",
+            RopeString.DEFAULT_REST_AMPLITUDE_D in 0.02f..0.04f,
+        )
 
         var curvedPoints = 0
         var maxRest = 0f
@@ -49,12 +53,12 @@ class RopeStringPhysicsTest {
             val rest = rope.restXD(i)
             val magnitude = abs(rest)
             maxRest = max(maxRest, magnitude)
-            if (magnitude >= 0.05f) curvedPoints++
+            if (magnitude >= 0.01f) curvedPoints++
             if (lastRest.isFinite() && lastRest * rest < 0f) signChanges++
             lastRest = rest
         }
         assertTrue("rest curve must visibly bow at >=3 nodes, was $curvedPoints", curvedPoints >= 3)
-        assertTrue("rest bow is gentle and natural, max=$maxRest", maxRest in 0.06f..0.25f)
+        assertTrue("rest bow is subtle and taut, max=$maxRest", maxRest in 0.015f..0.045f)
         assertTrue("rest curve must be a real curve, not a ruler line", signChanges >= 1)
 
         // Idle at rest must stay exactly on the natural curve: no shimmer.
@@ -89,7 +93,7 @@ class RopeStringPhysicsTest {
     }
 
     @Test
-    fun horizontalDragMovesAtLeastPointSixToPointNinBeadDiametersAndSpreads() {
+    fun horizontalDragMovesRopeWithinTautBoundsAndSpreads() {
         val rope = RopeString()
         val indices = IntArray(3)
         val weights = FloatArray(3)
@@ -99,11 +103,11 @@ class RopeStringPhysicsTest {
         stepFrames(rope, 1f, 1f / 60f)
 
         val local = localDeviation(rope, indices, weights)
-        assertTrue("local rope movement must reach at least 0.6D, was $local", local in 0.6f..0.95f)
+        assertTrue("local rope movement must stay visible yet taut, was $local", local in 0.35f..0.50f)
         val maxDisplacement = rope.maxAbsDeviationD()
         assertTrue(
-            "horizontal drag capacity must stay within 0.6..1.0D, was $maxDisplacement",
-            maxDisplacement in 0.6f..1.05f,
+            "horizontal drag capacity must stay within 0.35..0.55D, was $maxDisplacement",
+            maxDisplacement in 0.35f..0.55f,
         )
 
         // Motion spreads across the connected curve: the two neighbouring touch
@@ -123,12 +127,17 @@ class RopeStringPhysicsTest {
         rope.applyHorizontalDrag(-0.8f, 0.47f)
         stepFrames(rope, 1f, 1f / 60f)
         val negativeLocal = localDeviation(rope, indices, weights)
-        assertTrue("left drag must reach <= -0.6D, was $negativeLocal", negativeLocal <= -0.6f)
+        assertTrue("left drag must reach <= -0.35D, was $negativeLocal", negativeLocal <= -0.35f)
 
         // Extreme drag input stays bounded on screen.
         rope.reset()
         rope.applyHorizontalDrag(100f, 0.5f)
         stepFrames(rope, 1.5f, 1f / 60f)
+        val extremeLocal = localDeviation(rope, indices, weights)
+        assertTrue(
+            "extreme drag must clamp to the taut horizontal limit, was $extremeLocal",
+            extremeLocal <= RopeString.MAX_HORIZONTAL_DRAG_D + 0.03f,
+        )
         for (i in 0 until rope.nodeCount) {
             assertTrue(
                 "node $i must stay in screen bounds, x=${rope.currentXD(i)}",
@@ -139,7 +148,7 @@ class RopeStringPhysicsTest {
     }
 
     @Test
-    fun releaseSettlesDampedWithinOneToFifteenSecondsAt60And120Hz() {
+    fun releaseSettlesDampedQuicklyAt60And120Hz() {
         val results = ArrayList<Pair<Int, Float>>()
         for (frameRate in listOf(60, 120)) {
             val frameDt = 1f / frameRate
@@ -149,7 +158,7 @@ class RopeStringPhysicsTest {
             rope.touchDistribution(0.47f, indices, weights)
             rope.applyHorizontalDrag(0.8f, 0.47f)
             stepFrames(rope, 0.4f, frameDt)
-            assertTrue("rope must be deflected before release", abs(localDeviation(rope, indices, weights)) > 0.6f)
+            assertTrue("rope must be deflected before release", abs(localDeviation(rope, indices, weights)) > 0.35f)
 
             rope.endHorizontalDrag()
             var elapsed = 0f
@@ -171,11 +180,11 @@ class RopeStringPhysicsTest {
                     settleTime = elapsed
                 }
             }
-            assertTrue("release must actually swing, peak=$peakAfterRelease", peakAfterRelease > 0.3f)
+            assertTrue("release must actually swing, peak=$peakAfterRelease", peakAfterRelease > 0.2f)
             assertTrue("release must be a damped oscillation, changes=$oscillations", oscillations >= 1)
             assertTrue(
-                "rope must settle in ~1.0-1.5s at ${frameRate}Hz, was $settleTime",
-                settleTime in 0.85f..1.6f,
+                "taut rope must settle heavily and quickly at ${frameRate}Hz, was $settleTime",
+                settleTime in 0.40f..0.85f,
             )
             // After the settle window there must be zero residual jitter and
             // the rope must be back on its natural rest curve.
@@ -218,7 +227,7 @@ class RopeStringPhysicsTest {
         rope.touchDistribution(0.47f, indices, weights)
         assertTrue(
             "clamped long frames must keep a stable deflection",
-            localDeviation(rope, indices, weights) in 0.6f..1.0f,
+            localDeviation(rope, indices, weights) in 0.35f..0.55f,
         )
 
         rope.endHorizontalDrag()
@@ -247,7 +256,7 @@ class RopeStringPhysicsTest {
             stepFrames(rope, 0.4f, frameDt)
             assertTrue(
                 "stiff/light rope must still move (${frameRate}Hz)",
-                rope.maxAbsDeviationD() in 0.6f..1.05f,
+                rope.maxAbsDeviationD() in 0.35f..0.55f,
             )
             rope.endHorizontalDrag()
             // Also kick it with a release momentum impulse.
@@ -289,7 +298,7 @@ class RopeStringPhysicsTest {
     }
 
     @Test
-    fun verticalPullBendsRopeVisiblyAndReturnsToNaturalCurve() {
+    fun verticalPullLeavesFaintTensionRippleAndReturnsToNaturalCurve() {
         val engine = TesbihPhysicsEngine()
         engine.configure(0, 0, 99)
 
@@ -312,18 +321,18 @@ class RopeStringPhysicsTest {
         for (i in 0 until pulled.nodeCount) {
             val x = abs(pulled.x[i])
             pulledPeak = max(pulledPeak, x)
-            if (x >= 0.12f) visiblyCurvedNodes++
+            if (x >= 0.03f) visiblyCurvedNodes++
         }
         // Compare against the straight vertical ruler (x = 0) at the pinned
-        // ends: a vertical pull must produce visible curvature at >=3 points
-        // and clearly exceed the gentle rest bow.
+        // ends: a taut vertical pull leaves a controlled tension ripple at >=3
+        // points and clearly exceeds the subtle rest bow without whipping.
         assertTrue(
             "vertical pull must bend >=3 nodes away from a straight line, was $visiblyCurvedNodes",
             visiblyCurvedNodes >= 3,
         )
         assertTrue(
-            "vertical pull bend must be clearly visible (rest=$restPeak pulled=$pulledPeak)",
-            pulledPeak > restPeak + 0.08f,
+            "vertical pull ripple must be visible yet taut (rest=$restPeak pulled=$pulledPeak)",
+            pulledPeak > restPeak + 0.03f && pulledPeak < restPeak + 0.12f,
         )
 
         // Release: the descending bead drags the local rope bend while it
@@ -339,11 +348,11 @@ class RopeStringPhysicsTest {
                 val sample = snap.rope
                 var peak = 0f
                 for (i in 0 until sample.nodeCount) peak = max(peak, abs(sample.x[i]))
-                if (peak > 0.18f) sawFlightBend = true
+                if (peak > restPeak + 0.025f) sawFlightBend = true
             }
             if (snap.inFlightBeads.isEmpty() && flightElapsed > 0.3f) break
         }
-        assertTrue("descending bead must carry a visible local rope bend", sawFlightBend)
+        assertTrue("descending bead must carry a faint local tension ripple", sawFlightBend)
         assertEquals(1, engine.snapshot.counter)
 
         // Let the post-collision local sway damp out completely.
@@ -352,7 +361,57 @@ class RopeStringPhysicsTest {
         assertTrue(
             "rope must settle after the flight, max=${settled.rope.x.maxOf { abs(it) }}",
             settled.rope.x.all { it.isFinite() } &&
-                settled.rope.x.zip(settled.rope.restX).all { (x, rest) -> abs(x - rest) <= 0.02f },
+                settled.rope.x.zip(settled.rope.restX).all { (x, rest) -> abs(x - rest) <= 0.01f },
+        )
+    }
+
+    @Test
+    fun tautRopeContractKeepsVerticalBendAndCollisionRecoilTight() {
+        assertTrue(RopeString.DEFAULT_REST_AMPLITUDE_D in 0.02f..0.04f)
+        assertTrue(RopeString.VERTICAL_BEND_D in 0.05f..0.09f)
+        assertTrue(RopeString.MAX_HORIZONTAL_DRAG_D in 0.30f..0.55f)
+        assertTrue(RopeString.DEFAULT_MAX_LATERAL_D <= 0.80f)
+        assertTrue(RopeString.DEFAULT_DAMPING > 8f)
+        assertTrue(TesbihPhysicsEngine.MAX_BEND_DRIVE_D <= 0.10f)
+        assertTrue(TesbihPhysicsEngine.LOCAL_RECOIL_MAX_IMPULSE_D_PER_SEC <= 0.12f)
+        assertTrue(TesbihPhysicsEngine.LOCAL_RECOIL_MIN_IMPULSE_D_PER_SEC <= 0.06f)
+
+        // A landing recoil imparts only a tiny lateral micro-ripple, never a
+        // visible sideways whip of the cord.
+        val rope = RopeString()
+        rope.addLateralImpulse(0.5f, TesbihPhysicsEngine.LOCAL_RECOIL_MAX_IMPULSE_D_PER_SEC)
+        var impulsePeak = 0f
+        repeat(120) {
+            rope.stepFrame(1f / 120f)
+            impulsePeak = max(impulsePeak, rope.maxAbsDeviationD())
+        }
+        assertTrue(
+            "collision recoil must stay a subtle micro-response, was $impulsePeak",
+            impulsePeak < 0.005f,
+        )
+
+        // A full vertical pull must stay inside the tightened bend budget and
+        // never exceed MAX_BEND_DRIVE_D by more than the discrete-node margin.
+        val engine = TesbihPhysicsEngine()
+        engine.configure(10, 0, 99)
+        var peakDeviation = 0f
+        var elapsed = 0f
+        while (elapsed < 1f) {
+            engine.updateDrag(1f)
+            engine.step(1f / 60f)
+            elapsed += 1f / 60f
+            val sample = engine.snapshot.rope
+            for (i in 1 until sample.nodeCount - 1) {
+                peakDeviation = max(peakDeviation, abs(sample.x[i] - sample.restX[i]))
+            }
+        }
+        assertTrue(
+            "vertical pull must leave a light tension ripple, was $peakDeviation",
+            peakDeviation > 0.02f,
+        )
+        assertTrue(
+            "vertical pull must not whip the cord sideways, was $peakDeviation",
+            peakDeviation <= TesbihPhysicsEngine.MAX_BEND_DRIVE_D * 1.25f,
         )
     }
 

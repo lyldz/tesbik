@@ -40,11 +40,12 @@ class RopeCurveSample(val nodeCount: Int) {
  * Both ends are pinned at lateral position 0 and every interior node is
  * clamped to ±[maxLateralD] so the rope can never leave the screen bounds.
  *
- * Notes on the rest curve: the string hangs with a light natural S-bow
- * (amplitude [restAmplitudeD] around 0.14 bead diameters) instead of being
- * ruler-straight. When no force is applied the deviation is exactly zero, so
- * the rope holds the natural curve without any shimmer; after a disturbance
- * damped waves settle back to that same natural curve.
+ * Notes on the rest curve: the string carries the weight of the beads, so it
+ * hangs almost taut with only a subtle natural S-bow (amplitude
+ * [restAmplitudeD] around 0.03 bead diameters). When no force is applied the
+ * deviation is exactly zero, so the rope holds the natural curve without any
+ * shimmer; after a disturbance the heavily damped waves settle back to that
+ * same natural curve.
  */
 class RopeString(
     val nodeCount: Int = DEFAULT_NODE_COUNT,
@@ -68,44 +69,44 @@ class RopeString(
         const val MAX_NODE_COUNT = 32
         const val DEFAULT_NODE_COUNT = 28
 
-        /** Default strand tension: fundamental sway period ~0.9 s. */
-        const val DEFAULT_SPRING_STIFFNESS = 2600f
+        /** Default strand tension: taut but not rigid, ~0.8 s fundamental sway. */
+        const val DEFAULT_SPRING_STIFFNESS = 4800f
 
         /** Stiffest spring covered by the stability contract/tests. */
-        const val STIFFEST_SPRING_STIFFNESS = 4200f
+        const val STIFFEST_SPRING_STIFFNESS = 5200f
 
-        /** Viscous lateral damping: releases settle in ~1.0-1.5 s. */
-        const val DEFAULT_DAMPING = 8f
+        /** Viscous lateral damping: heavy, critically armed settle (~0.6 s). */
+        const val DEFAULT_DAMPING = 14f
 
         const val DEFAULT_NODE_MASS = 1f
 
         /** Lightest node covered by the stability contract/tests. */
         const val LIGHTEST_NODE_MASS = 0.55f
 
-        /** Gentle natural rest bow in bead-diameter units. */
-        const val DEFAULT_REST_AMPLITUDE_D = 0.14f
+        /** Subtle natural rest bow in bead-diameter units (taut weighted strand). */
+        const val DEFAULT_REST_AMPLITUDE_D = 0.03f
 
         /** Lateral screen bound in bead-diameter units (keeps the rope on-screen). */
-        const val DEFAULT_MAX_LATERAL_D = 1.15f
+        const val DEFAULT_MAX_LATERAL_D = 0.65f
 
         /** Largest horizontal drag target accepted from a gesture. */
-        const val MAX_HORIZONTAL_DRAG_D = 0.90f
+        const val MAX_HORIZONTAL_DRAG_D = 0.45f
 
         /** Horizontal finger grab actuator (distributed over 3 nearest nodes). */
-        const val GRAB_STIFFNESS = 7000f
-        const val GRAB_DAMPING = 60f
+        const val GRAB_STIFFNESS = 9000f
+        const val GRAB_DAMPING = 95f
 
         /** Vertical-pull / descending-bead local lateral bend actuator. */
-        const val BEND_STIFFNESS = 5000f
-        const val BEND_DAMPING = 35f
+        const val BEND_STIFFNESS = 3200f
+        const val BEND_DAMPING = 55f
 
         /**
          * Amplitude of the local lateral bow caused by a full vertical pull.
-         * Softened from 0.55D to 0.32D so the local bow reads as a natural
-         * tension curve around the moving bead instead of a tight S/C kink
-         * that visually detaches the bead from the cord.
+         * Tightened from 0.32D to 0.07D so the bead slides along the strand
+         * axis and only leaves a faint tension ripple instead of pulling the
+         * cord sideways like a dangling weight.
          */
-        const val VERTICAL_BEND_D = 0.32f
+        const val VERTICAL_BEND_D = 0.07f
 
         const val SETTLE_DEVIATION_D = 0.0005f
         const val SETTLE_VELOCITY_D = 0.01f
@@ -119,8 +120,8 @@ class RopeString(
         // documented stiffest/lightest parameters sit inside these ratios; any
         // even more extreme caller input is clamped onto the stable envelope
         // instead of exploding.
-        private const val MAX_STABLE_SPRING_RATIO = 8000f
-        private const val MAX_STABLE_GRAB_RATIO = 14000f
+        private const val MAX_STABLE_SPRING_RATIO = 10000f
+        private const val MAX_STABLE_GRAB_RATIO = 17000f
         private const val MAX_STABLE_BEND_RATIO = 12000f
     }
 
@@ -170,6 +171,12 @@ class RopeString(
         GRAB_STIFFNESS.coerceAtMost(MAX_STABLE_GRAB_RATIO * nodeMass)
     private val effectiveBendStiffness =
         BEND_STIFFNESS.coerceAtMost(MAX_STABLE_BEND_RATIO * nodeMass)
+    // Damping stability envelope for semi-implicit Euler: c * dt / m must stay
+    // below 2 so velocity damping never flips sign and rings or explodes.
+    private val maxStableDamping = 1.8f * nodeMass / FIXED_DT
+    private val effectiveDamping = damping.coerceAtMost(maxStableDamping)
+    private val effectiveGrabDamping = GRAB_DAMPING.coerceAtMost(maxStableDamping)
+    private val effectiveBendDamping = BEND_DAMPING.coerceAtMost(maxStableDamping)
 
     init {
         val span = (nodeCount - 1).toFloat()
@@ -403,7 +410,7 @@ class RopeString(
         for (i in 1 until nodeCount - 1) {
             val laplacian = deviation[i - 1] - 2f * deviation[i] + deviation[i + 1]
             acceleration[i] =
-                (effectiveSpringStiffness * laplacian - damping * velocity[i]) * invMass
+                (effectiveSpringStiffness * laplacian - effectiveDamping * velocity[i]) * invMass
         }
 
         // 2) Horizontal finger grab distributed over the 3 nearest nodes.
@@ -412,7 +419,7 @@ class RopeString(
                 yFraction = horizontalYFraction,
                 targetD = horizontalTargetD,
                 stiffness = effectiveGrabStiffness,
-                dampingCoefficient = GRAB_DAMPING,
+                dampingCoefficient = effectiveGrabDamping,
                 invMass = invMass,
             )
         }
@@ -423,7 +430,7 @@ class RopeString(
                 yFraction = verticalBendYFraction,
                 targetD = verticalBendTargetD,
                 stiffness = effectiveBendStiffness,
-                dampingCoefficient = BEND_DAMPING,
+                dampingCoefficient = effectiveBendDamping,
                 invMass = invMass,
             )
         }

@@ -3,6 +3,8 @@ package com.lyldz.tesbik.ui.canvas
 import com.lyldz.tesbik.data.BeadCut
 import kotlin.math.cos
 import kotlin.math.sin
+import kotlin.math.tan
+import kotlin.math.tanh
 
 /**
  * Pure-Kotlin geometry for the three bead cuts. Coordinates are normalized to
@@ -16,6 +18,14 @@ object BeadCutGeometry {
     const val KURE_WIDTH_RATIO = 1.00f
     const val ARPA_WIDTH_RATIO = 0.78f
     const val KAPSUL_WIDTH_RATIO = 0.74f
+
+    /**
+     * Soft upper bound for the rope-tangent tilt applied to beads, imame and
+     * divider disks. Keeping every piece close to the strand axis makes the
+     * row read as beads strung on a taut cord instead of independently
+     * dangling weights, while shallow bends still orient the pieces naturally.
+     */
+    const val MAX_BEAD_TILT_DEG = 8f
 
     private const val KAPPA = 0.5522848f
 
@@ -49,6 +59,24 @@ object BeadCutGeometry {
 
     fun safeTiltDegrees(tiltDeg: Float): Float =
         if (tiltDeg.isFinite()) tiltDeg else 0f
+
+    /**
+     * Softly clamps a raw rope tangent tilt to ±[MAX_BEAD_TILT_DEG]. Small
+     * angles pass through almost unchanged; steep local bends saturate
+     * smoothly so neighbouring pieces never fan out like hinged pendants.
+     */
+    fun dampedTiltDegrees(rawTiltDeg: Float): Float {
+        val safe = safeTiltDegrees(rawTiltDeg)
+        return MAX_BEAD_TILT_DEG * tanh(safe / MAX_BEAD_TILT_DEG)
+    }
+
+    /**
+     * Slope `dx/dy` matching a (damped) tilt so pole positions derived from
+     * [com.lyldz.tesbik.physics.RopeCurveMath.tangentPoleDeltaX]/Y stay
+     * exactly aligned with the rotated silhouette and wear marks.
+     */
+    fun tangentSlopeForTiltDegrees(tiltDeg: Float): Float =
+        tan(Math.toRadians(safeTiltDegrees(tiltDeg).toDouble())).toFloat()
 
     /**
      * Screen-space y-down rotation (positive = clockwise) that maps the local

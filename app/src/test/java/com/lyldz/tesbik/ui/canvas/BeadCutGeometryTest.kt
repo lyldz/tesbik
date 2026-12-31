@@ -1,6 +1,7 @@
 package com.lyldz.tesbik.ui.canvas
 
 import com.lyldz.tesbik.data.BeadCut
+import com.lyldz.tesbik.physics.RopeCurveMath
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -105,6 +106,54 @@ class BeadCutGeometryTest {
                 val ry = BeadCutGeometry.rotatedY(0.3f, -0.4f, badTilt)
                 assertEquals(0.3f, rx, 1e-5f)
                 assertEquals(-0.4f, ry, 1e-5f)
+            }
+        }
+    }
+
+    @Test
+    fun dampedTiltIsBoundedAndKeepsPolesAlignedWithCutShapes() {
+        assertTrue(
+            "bead tilt cap must stay subtle (${BeadCutGeometry.MAX_BEAD_TILT_DEG} deg)",
+            BeadCutGeometry.MAX_BEAD_TILT_DEG in 4f..12f,
+        )
+        assertEquals(0f, BeadCutGeometry.dampedTiltDegrees(0f), 0f)
+        assertEquals(0f, BeadCutGeometry.dampedTiltDegrees(Float.NaN), 0f)
+        assertEquals(0f, BeadCutGeometry.dampedTiltDegrees(Float.POSITIVE_INFINITY), 0f)
+        assertTrue(
+            "damping must be softly monotonic",
+            BeadCutGeometry.dampedTiltDegrees(60f) > BeadCutGeometry.dampedTiltDegrees(20f),
+        )
+        assertTrue(
+            "steep raw tilts must clamp below the cap",
+            abs(BeadCutGeometry.dampedTiltDegrees(80f)) < 80f,
+        )
+
+        val r = 140f
+        for (rawSlope in listOf(-100f, -4f, -1f, -0.25f, 0f, 0.25f, 1f, 4f, 100f)) {
+            val rawTilt = atan2(rawSlope, 1f) * 57.29578f
+            val tilt = BeadCutGeometry.dampedTiltDegrees(rawTilt)
+            assertTrue(
+                "damped tilt ${tilt}deg must stay within ±${BeadCutGeometry.MAX_BEAD_TILT_DEG}",
+                abs(tilt) <= BeadCutGeometry.MAX_BEAD_TILT_DEG + 1e-4f,
+            )
+            val effectiveSlope = BeadCutGeometry.tangentSlopeForTiltDegrees(tilt)
+            val poleX = RopeCurveMath.tangentPoleDeltaX(effectiveSlope, r, top = true)
+            val poleY = RopeCurveMath.tangentPoleDeltaY(effectiveSlope, r, top = true)
+            // The rotated local tip (0,-1) and the tangent pole delta must be
+            // computed from the exact same effective tilt for every cut.
+            for (cut in BeadCut.values()) {
+                assertEquals(
+                    "$cut pole x must match rotated tip (slope=$rawSlope)",
+                    BeadCutGeometry.rotatedX(0f, -1f, tilt) * r,
+                    poleX,
+                    1e-3f,
+                )
+                assertEquals(
+                    "$cut pole y must match rotated tip (slope=$rawSlope)",
+                    BeadCutGeometry.rotatedY(0f, -1f, tilt) * r,
+                    poleY,
+                    1e-3f,
+                )
             }
         }
     }

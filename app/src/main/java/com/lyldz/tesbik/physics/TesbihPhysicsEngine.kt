@@ -108,7 +108,10 @@ class TesbihPhysicsEngine {
         const val DURAK_INTERVAL = 33
         const val MIN_RECOIL_DP = 1.8f
         const val MAX_RECOIL_DP = 5.5f
-        const val ACCEL_GAP_PER_SEC2 = 16.5f
+        // Heavier, less flighty fall: lower launch speeds and acceleration make
+        // the bead read as a weight sliding along the taut strand instead of
+        // snapping across the gap.
+        const val ACCEL_GAP_PER_SEC2 = 13.5f
 
         // Independent durak (separator) fall physics in bead-diameter units.
         const val DURAK_GRAVITY_D_PER_SEC2 = 20.0f
@@ -139,8 +142,8 @@ class TesbihPhysicsEngine {
         private const val ZERO_STATE_UPWARD_RESISTANCE = -0.18f
         private const val FIXED_SUBSTEP_SEC = 0.004f
         private const val MAX_SUBSTEPS = 8
-        private const val BASE_SPAWN_VELOCITY = 5.0f
-        private const val TAP_SPAWN_VELOCITY = 7.0f
+        private const val BASE_SPAWN_VELOCITY = 4.2f
+        private const val TAP_SPAWN_VELOCITY = 5.8f
         private const val MIN_SPAWN_VELOCITY = MIN_FLING_VELOCITY
         private const val MAX_SPAWN_VELOCITY = 24.0f
         private const val MAX_FLIGHT_VELOCITY = 36.0f
@@ -165,9 +168,10 @@ class TesbihPhysicsEngine {
         private const val DIVIDER_SNAP_SPRING_K = 160f
         private const val DIVIDER_SNAP_SPRING_C = 28f
         // Critically damped spring for the 1.0D post-collision seating slide.
-        // With omega = sqrt(1400) ~= 37.4 rad/s the slide reaches ~3% in
-        // ~0.14 s, matching the crisp landing rhythm without overshoot.
-        private const val SEAT_SLIDE_SPRING_K = 1400f
+        // Tuned from 1400 to 1000 (omega ~= 31.6 rad/s) so the landing settles
+        // with a weightier, slightly slower seat while still completing in
+        // ~0.3 s without overshoot or bounce.
+        private const val SEAT_SLIDE_SPRING_K = 1000f
         private val SEAT_SLIDE_SPRING_C = 2f * sqrt(SEAT_SLIDE_SPRING_K)
         private const val SETTLE_EPSILON = 0.0005f
         private const val DRAG_EPSILON = 0.001f
@@ -175,10 +179,10 @@ class TesbihPhysicsEngine {
         // Rope / bee-line response tuning (bead-diameter units).
         const val DEFAULT_VIEWPORT_HEIGHT_D = 8.5f
         const val DEFAULT_GAP_CENTER_FRACTION = 0.47f
-        const val MAX_BEND_DRIVE_D = 0.70f
-        const val LOCAL_RECOIL_MIN_IMPULSE_D_PER_SEC = 0.30f
-        const val LOCAL_RECOIL_MAX_IMPULSE_D_PER_SEC = 0.55f
-        const val MAX_RELEASE_VELOCITY_D_PER_SEC = 12f
+        const val MAX_BEND_DRIVE_D = 0.09f
+        const val LOCAL_RECOIL_MIN_IMPULSE_D_PER_SEC = 0.05f
+        const val LOCAL_RECOIL_MAX_IMPULSE_D_PER_SEC = 0.10f
+        const val MAX_RELEASE_VELOCITY_D_PER_SEC = 8f
 
         /**
          * Converts a raw signed drag fraction (-1..1, where 1 is a full 2.4D
@@ -1003,11 +1007,11 @@ class TesbihPhysicsEngine {
     ): Int {
         val impact = impactSpeedNormalized(bead.speed)
         val amplitude = MIN_RECOIL_DP + (MAX_RECOIL_DP - MIN_RECOIL_DP) * impact
-        // Local lateral rope recoil: a small impulse on the 2-3 rope nodes at
-        // the landing height instead of a vertical bounce across the whole
-        // column. The legacy vertical recoil fields stay populated for
-        // compatibility/tests, but the canvas no longer shifts the fixed
-        // groups with them.
+        // Local lateral rope recoil: a tiny micro-impulse on the 2-3 rope nodes
+        // at the landing height instead of a visible sideways jitter. The
+        // legacy vertical recoil fields stay populated for compatibility/tests,
+        // but the canvas no longer shifts the fixed groups with them; the
+        // landing weight comes from the vertical seating slide.
         val landingYD = if (bead.direction > 0) {
             DURAK_SLOT_LOWER_Y_D
         } else {
