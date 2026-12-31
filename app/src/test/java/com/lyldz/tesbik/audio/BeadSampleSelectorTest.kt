@@ -177,6 +177,43 @@ class BeadSampleSelectorTest {
     }
 
     @Test
+    fun selectorDriftAndDeckContractStayIntactWithMaterialDurakTrim() {
+        val selector = BeadSampleSelector(Random(9_000L))
+        val rawRates = HashSet<Float>()
+        var previousClip = selector.selectDurak(0.5f, durakClipCount).clipIndex
+        repeat(draws) {
+            val rawDurak = selector.selectDurak(0.5f, durakClipCount)
+            assertTrue(
+                "selector's own durak rate must stay within +/-2% drift",
+                rawDurak.playbackRate in
+                    BeadSampleSelector.MIN_PLAYBACK_RATE..BeadSampleSelector.MAX_PLAYBACK_RATE,
+            )
+            assertNotEquals("durak deck must never repeat back-to-back", previousClip, rawDurak.clipIndex)
+            previousClip = rawDurak.clipIndex
+            rawRates.add(rawDurak.playbackRate)
+            for (material in BeadMaterial.values()) {
+                val trimmed = DurakAcousticProfiles.applyToSelection(rawDurak, material)
+                assertEquals("material trim must keep the selector clip", rawDurak.clipIndex, trimmed.clipIndex)
+                assertTrue(trimmed.playbackRate in 0.5f..2.0f)
+                assertTrue(trimmed.volume in 0f..1f)
+            }
+        }
+        assertTrue("selector's raw durak drift must still vary", rawRates.size > 1)
+
+        val landedRaw = selector.selectDurakLanded(0.5f, durakClipCount)
+        assertTrue(
+            "raw landed durak must stay within the soft selector bound",
+            landedRaw.volume in BeadSampleSelector.MIN_VOLUME..BeadSampleSelector.DURAK_LANDED_MAX_VOLUME,
+        )
+        for (material in BeadMaterial.values()) {
+            val trimmedLanded = DurakAcousticProfiles.applyToSelection(landedRaw, material)
+            assertEquals(landedRaw.clipIndex, trimmedLanded.clipIndex)
+            assertTrue(trimmedLanded.playbackRate in 0.5f..2.0f)
+            assertTrue(trimmedLanded.volume in 0f..1f)
+        }
+    }
+
+    @Test
     fun all43RawOggClipsExistAreNotEmptyAndHaveOggHeader() {
         val rawDir = findRawDir()
         assertEquals(

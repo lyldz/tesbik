@@ -21,10 +21,13 @@ import java.util.Collections
  * has been reported through [SoundPool.OnLoadCompleteListener], so a partially
  * loaded bank never crashes or plays silence. Normal bead hits use priority 1;
  * milestone/round-complete durak hits use priority 2 and a clearer baseline
- * level. The independent separator landing ([playDurakLanded]) reuses the
- * durak clips at a softer level and rate-limits very close triggers so a bead
- * collision and a separator landing never clip or stack two durak clips; it
- * never stops the preceding stream mid-ring.
+ * level. Both milestone hits and the independent separator landing
+ * ([playDurakLanded]) apply the selected material's pure durak acoustic trim
+ * ([DurakAcousticProfiles]) so each tesbih family has its own divider ring.
+ * The separator landing reuses the durak clips at a softer level and
+ * rate-limits very close triggers so a bead collision and a separator landing
+ * never clip or stack two durak clips; it never stops the preceding stream
+ * mid-ring.
  * Selection, shuffled no-repeat order, micro pitch and level variation live in
  * [BeadSampleSelector].
  *
@@ -180,10 +183,11 @@ class TesbihSoundEngine(context: Context? = null) {
             selection = selector.selectBead(material, impact, sampleIds.size)
             priority = PRIORITY_BEAD
         }
-        // Acoustic trims apply only to the #17 fallback bead clips; durak clips,
-        // the 43 raw recordings and the selector's +/-2% drift stay untouched.
+        // Normal bead trims apply only to the #17 fallback clips; durak hits
+        // get the per-material durak trim on top of the shared durak deck.
+        // The 43 raw recordings and the selector's +/-2% drift stay untouched.
         val effectiveSelection = if (isDurak) {
-            selection
+            DurakAcousticProfiles.applyToSelection(selection, material)
         } else {
             BeadAcousticProfiles.applyToSelection(selection, material)
         }
@@ -234,7 +238,8 @@ class TesbihSoundEngine(context: Context? = null) {
      */
     fun playDurakLanded(
         impactSpeedNormalized: Float,
-        soundEnabled: Boolean = true
+        soundEnabled: Boolean = true,
+        material: BeadMaterial = BeadMaterial.KEHRIBAR,
     ) {
         if (released) return
         val pool = soundPool ?: return
@@ -263,14 +268,16 @@ class TesbihSoundEngine(context: Context? = null) {
                     return
                 }
                 val selection = selector.selectDurakLanded(impact, sampleIds.size)
-                val sampleId = firstLoadedSampleId(sampleIds, selection.clipIndex) ?: return
+                val effectiveSelection =
+                    DurakAcousticProfiles.applyToSelection(selection, material)
+                val sampleId = firstLoadedSampleId(sampleIds, effectiveSelection.clipIndex) ?: return
                 val streamId = pool.play(
                     sampleId,
-                    selection.volume,
-                    selection.volume,
+                    effectiveSelection.volume,
+                    effectiveSelection.volume,
                     PRIORITY_DURAK_LANDED,
                     0,
-                    selection.playbackRate
+                    effectiveSelection.playbackRate
                 )
                 if (streamId != 0) {
                     activeDurakStreamId = streamId
