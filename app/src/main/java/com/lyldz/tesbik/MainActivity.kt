@@ -51,6 +51,7 @@ import com.lyldz.tesbik.physics.PhysicsEvent
 import com.lyldz.tesbik.ui.canvas.BEAD_DIAMETER_SCREEN_FRACTION
 import com.lyldz.tesbik.ui.canvas.BEAD_HEIGHT_SCREEN_FRACTION
 import com.lyldz.tesbik.ui.canvas.BEAD_STEP_TRAVEL_RATIO
+import com.lyldz.tesbik.ui.canvas.StrandHitTargets
 import com.lyldz.tesbik.ui.canvas.TesbihBeadCanvas
 import com.lyldz.tesbik.ui.canvas.tesbihGestures
 import com.lyldz.tesbik.ui.components.LeftControlPane
@@ -597,6 +598,7 @@ private fun TesbihStrandPane(
     lightFromRight: Boolean,
     modifier: Modifier = Modifier,
 ) {
+    val hitTargets = remember { StrandHitTargets() }
     Box(
         modifier = modifier.tesbihGestures(
             physicsEngine = viewModel.physicsEngine,
@@ -605,6 +607,8 @@ private fun TesbihStrandPane(
             tapToAdvanceEnabled = tapToAdvanceEnabled,
             onUserInteraction = onInteraction,
             onBeadLaunched = viewModel::onBeadLaunched,
+            beadCut = beadCut,
+            hitTargets = hitTargets,
         ),
     ) {
         TesbihBeadCanvas(
@@ -618,6 +622,7 @@ private fun TesbihStrandPane(
             wearAlgorithmVersion = wearAlgorithmVersion,
             beadCut = beadCut,
             lightFromRight = lightFromRight,
+            hitTargets = hitTargets,
             modifier = Modifier.fillMaxSize(),
         )
     }

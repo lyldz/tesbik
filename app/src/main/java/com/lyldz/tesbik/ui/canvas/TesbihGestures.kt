@@ -9,6 +9,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.util.VelocityTracker
+import com.lyldz.tesbik.data.BeadCut
 import com.lyldz.tesbik.physics.TesbihPhysicsEngine
 import kotlinx.coroutines.CancellationException
 
@@ -52,14 +53,17 @@ fun Modifier.tesbihGestures(
     tapToAdvanceEnabled: Boolean,
     onUserInteraction: () -> Unit,
     onBeadLaunched: () -> Unit = {},
+    beadCut: BeadCut = BeadCut.KURE,
+    hitTargets: StrandHitTargets? = null,
 ): Modifier {
     val currentTapEnabled by rememberUpdatedState(tapToAdvanceEnabled)
     val currentOnInteraction by rememberUpdatedState(onUserInteraction)
     val currentOnBeadLaunched by rememberUpdatedState(onBeadLaunched)
+    val currentBeadCut by rememberUpdatedState(beadCut)
     val safeGapPx = remember(gapPx) { gapPx.coerceAtLeast(1f) }
     val safeBeadDiameterPx = remember(beadDiameterPx) { beadDiameterPx.coerceAtLeast(1f) }
 
-    return pointerInput(physicsEngine, safeGapPx, safeBeadDiameterPx) {
+    return pointerInput(physicsEngine, safeGapPx, safeBeadDiameterPx, hitTargets) {
         awaitEachGesture {
             val down = awaitFirstDown(requireUnconsumed = false)
             currentOnInteraction()
@@ -67,6 +71,10 @@ fun Modifier.tesbihGestures(
             val startX = down.position.x
             val startY = down.position.y
             val viewHeight = size.height.coerceAtLeast(1)
+            val touchedBeadNumber = hitTargets?.hitTest(startX, startY) ?: StrandHitTargets.NO_HIT
+            val spinTargetBead = touchedBeadNumber != StrandHitTargets.NO_HIT
+            val cutWidthRatio = BeadCutGeometry.widthRatio(currentBeadCut)
+            val beadRadiusPx = safeBeadDiameterPx * 0.5f
             val tracker = VelocityTracker()
             tracker.addPosition(down.uptimeMillis, down.position)
             val touchSlop = viewConfiguration.touchSlop
@@ -110,10 +118,19 @@ fun Modifier.tesbihGestures(
                         physicsEngine.updateDrag(axis.verticalPx / safeGapPx)
                     }
                     if (axis.horizontalArmed) {
-                        physicsEngine.updateHorizontalDrag(
-                            displacementD = axis.horizontalPx / safeBeadDiameterPx,
-                            touchYFraction = lastTouchYFraction,
-                        )
+                        if (spinTargetBead) {
+                            physicsEngine.beadRotation.updateDragSpin(
+                                beadNumber = touchedBeadNumber,
+                                displacementPx = axis.horizontalPx,
+                                beadRadiusPx = beadRadiusPx,
+                                widthRatio = cutWidthRatio,
+                            )
+                        } else {
+                            physicsEngine.updateHorizontalDrag(
+                                displacementD = axis.horizontalPx / safeBeadDiameterPx,
+                                touchYFraction = lastTouchYFraction,
+                            )
+                        }
                     }
                     if (axis.isDragging) {
                         change.consume()
@@ -128,7 +145,11 @@ fun Modifier.tesbihGestures(
                     physicsEngine.onDragEnd(0f)
                 }
                 if (axis.horizontalArmed) {
-                    physicsEngine.cancelHorizontalDrag()
+                    if (spinTargetBead) {
+                        physicsEngine.beadRotation.cancelDragSpin()
+                    } else {
+                        physicsEngine.cancelHorizontalDrag()
+                    }
                 }
                 throw e
             }
@@ -141,7 +162,11 @@ fun Modifier.tesbihGestures(
                         physicsEngine.onDragEnd(0f)
                     }
                     if (axis.horizontalArmed) {
-                        physicsEngine.cancelHorizontalDrag()
+                        if (spinTargetBead) {
+                            physicsEngine.beadRotation.cancelDragSpin()
+                        } else {
+                            physicsEngine.cancelHorizontalDrag()
+                        }
                     }
                 } else {
                     val velocity = tracker.calculateVelocity()
@@ -149,10 +174,19 @@ fun Modifier.tesbihGestures(
                         physicsEngine.onDragEnd(velocity.y / safeGapPx)
                     }
                     if (axis.horizontalArmed) {
-                        physicsEngine.onHorizontalDragEnd(
-                            velocityDPerSec = velocity.x / safeBeadDiameterPx,
-                            touchYFraction = lastTouchYFraction,
-                        )
+                        if (spinTargetBead) {
+                            physicsEngine.beadRotation.endDragSpin(
+                                beadNumber = touchedBeadNumber,
+                                velocityPxPerSec = velocity.x,
+                                beadRadiusPx = beadRadiusPx,
+                                widthRatio = cutWidthRatio,
+                            )
+                        } else {
+                            physicsEngine.onHorizontalDragEnd(
+                                velocityDPerSec = velocity.x / safeBeadDiameterPx,
+                                touchYFraction = lastTouchYFraction,
+                            )
+                        }
                     }
                 }
                 if (axis.verticalArmed) {

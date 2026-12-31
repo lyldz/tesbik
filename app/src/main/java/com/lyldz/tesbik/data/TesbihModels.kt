@@ -16,10 +16,31 @@ enum class BeadMaterial(val displayName: String, val shortName: String) {
     ABANOZ("Abanoz Ağacı", "Abanoz")
 }
 
-enum class BeadCut(val displayName: String, val shortName: String) {
-    KURE("Küre", "Küre"),
-    ARPA("Arpa Kesim", "Arpa"),
-    KAPSUL("Kapsül (Beyzi) Kesim", "Kapsül")
+enum class BeadCut(
+    val displayName: String,
+    val shortName: String,
+    val description: String
+) {
+    KURE(
+        displayName = "Küre (Yuvarlak)",
+        shortName = "Küre",
+        description = "En klasik ve pürüzsüz kayan kesimdir."
+    ),
+    ARPA(
+        displayName = "Arpa",
+        shortName = "Arpa",
+        description = "İki ucu hafif sivrilen, geleneksel Osmanlı çizgisini taşıyan formdur."
+    ),
+    KAPSUL(
+        displayName = "Kapsül / Beyzi",
+        shortName = "Kapsül",
+        description = "Uzunlamasına oval yapıdadır; kuka ve ateş kehribarla sık eşleşir."
+    ),
+    DAMLA(
+        displayName = "Damla",
+        shortName = "Damla",
+        description = "Su damlası formundadır; özellikle kehribarlarda estetik ve ses karakteri için seçilir."
+    )
 }
 
 enum class SeriesMode(val target: Int?, val label: String) {

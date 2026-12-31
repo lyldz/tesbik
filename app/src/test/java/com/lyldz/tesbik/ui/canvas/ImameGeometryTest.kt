@@ -85,21 +85,30 @@ class ImameGeometryTest {
     }
 
     @Test
-    fun threeCutsHaveDistinctTurnedSilhouettes() {
+    fun fourCutsHaveDistinctTurnedSilhouettes() {
         val specs = BeadCut.values().map { ImameGeometry.specFor(it) }
-        assertEquals("all three cut silhouettes must differ in belly width", 3, specs.map { it.bellyHalfWidthD }.distinct().size)
+        assertEquals(4, specs.size)
+        assertEquals("all four cut silhouettes must differ in belly width", 4, specs.map { it.bellyHalfWidthD }.distinct().size)
         val kure = ImameGeometry.specFor(BeadCut.KURE)
         val arpa = ImameGeometry.specFor(BeadCut.ARPA)
         val kapsul = ImameGeometry.specFor(BeadCut.KAPSUL)
+        val damla = ImameGeometry.specFor(BeadCut.DAMLA)
         assertEquals("Kure imame full width", 0.84f, kure.bellyHalfWidthD * 2f, 1e-4f)
+        assertEquals("Damla imame full width", 0.80f, damla.bellyHalfWidthD * 2f, 1e-4f)
         assertEquals("Arpa imame full width", 0.76f, arpa.bellyHalfWidthD * 2f, 1e-4f)
         assertEquals("Kapsul imame full width", 0.72f, kapsul.bellyHalfWidthD * 2f, 1e-4f)
         assertEquals(0.35f, kapsul.collarHalfWidthD, 1e-4f)
         assertEquals(0.29f, kapsul.baseBandHalfWidthD, 1e-4f)
         assertTrue(
-            "Imame widths must follow Kure > Arpa > Kapsul hierarchy",
-            kure.bellyHalfWidthD > arpa.bellyHalfWidthD &&
+            "Imame widths must follow Kure > Damla > Arpa > Kapsul hierarchy",
+            kure.bellyHalfWidthD > damla.bellyHalfWidthD &&
+                damla.bellyHalfWidthD > arpa.bellyHalfWidthD &&
                 arpa.bellyHalfWidthD > kapsul.bellyHalfWidthD,
+        )
+        assertTrue(
+            "Damla imame must stay narrower at top shoulder than lower belly",
+            ImameGeometry.widthAtY(BeadCut.DAMLA, -0.30f) <
+                ImameGeometry.widthAtY(BeadCut.DAMLA, 0.18f) - 0.12f,
         )
         // Keep each imame proportional to its strand bead cut; the slim
         // capsule imame must not look bulky (0.72D vs 0.62D bead = 1.16x).

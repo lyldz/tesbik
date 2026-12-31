@@ -24,8 +24,9 @@ data class ImameCubic(
 /**
  * Pure-Kotlin, cut-aware silhouette and turned-feature spec for the imame.
  * Ratios are in bead diameters. `KURE` gives a fuller softly rounded belly,
- * `ARPA` a sleeker spindle/almond shoulder flow, and `KAPSUL` a crisp
- * cylindrical barrel with bevelled shoulders.
+ * `ARPA` a sleeker spindle/almond shoulder flow, `KAPSUL` a crisp
+ * cylindrical barrel with bevelled shoulders, and `DAMLA` a tapered teardrop
+ * flow settling into a lower belly.
  */
 data class ImameSpec(
     val cut: BeadCut,
@@ -122,6 +123,20 @@ object ImameGeometry {
         ) + baseSegments(collarX)
     }
 
+    private fun damlaRightSide(): List<ImameCubic> {
+        val bellyX = 0.40f
+        val collarX = 0.39f
+        return finialSegments() + listOf(
+            ImameCubic(0.055f, -0.70f, 0.055f, -0.64f, 0.068f, -0.58f, 0.085f, -0.50f),
+            // Slender teardrop neck flaring smoothly into the lower belly.
+            ImameCubic(0.085f, -0.50f, 0.12f, -0.26f, bellyX, -0.06f, bellyX, 0.18f),
+            // Plump rounded transition into the collar ring.
+            ImameCubic(bellyX, 0.18f, bellyX, 0.34f, 0.37f, 0.42f, 0.36f, 0.46f),
+            ImameCubic(0.36f, 0.46f, 0.38f, 0.48f, collarX, 0.50f, collarX, 0.53f),
+            ImameCubic(collarX, 0.53f, collarX, 0.56f, collarX, 0.58f, collarX, 0.60f),
+        ) + baseSegments(collarX)
+    }
+
     val KURE_SPEC: ImameSpec = ImameSpec(
         cut = BeadCut.KURE,
         bellyHalfWidthD = 0.42f,
@@ -164,11 +179,26 @@ object ImameGeometry {
         cubics = mirroredClosed(kapsulRightSide()),
     )
 
+    val DAMLA_SPEC: ImameSpec = ImameSpec(
+        cut = BeadCut.DAMLA,
+        bellyHalfWidthD = 0.40f,
+        collarHalfWidthD = 0.39f,
+        finialHalfWidthD = 0.072f,
+        neckBandHalfWidthD = 0.080f,
+        baseBandHalfWidthD = 0.32f,
+        collarBandTopY = 0.465f,
+        collarBandHeight = 0.160f,
+        baseBandTopY = 0.630f,
+        baseBandHeight = 0.082f,
+        cubics = mirroredClosed(damlaRightSide()),
+    )
+
     /** Returns the immutable spec for [cut] (exhaustive `when`). */
     fun specFor(cut: BeadCut): ImameSpec = when (cut) {
         BeadCut.KURE -> KURE_SPEC
         BeadCut.ARPA -> ARPA_SPEC
         BeadCut.KAPSUL -> KAPSUL_SPEC
+        BeadCut.DAMLA -> DAMLA_SPEC
     }
 
     /** Pre-allocated closed cubic outline used by the allocation-free draw path. */

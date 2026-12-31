@@ -15,14 +15,21 @@ class BeadCutGeometryTest {
 
     @Test
     fun cutsStayInsideTheOneDiameterEnvelope() {
+        assertEquals(4, BeadCut.values().size)
         assertEquals(1f, BeadCutGeometry.heightRatio(BeadCut.KURE), 0f)
         assertEquals(1f, BeadCutGeometry.heightRatio(BeadCut.ARPA), 0f)
         assertEquals(1f, BeadCutGeometry.heightRatio(BeadCut.KAPSUL), 0f)
+        assertEquals(1f, BeadCutGeometry.heightRatio(BeadCut.DAMLA), 0f)
         assertEquals(1.00f, BeadCutGeometry.widthRatio(BeadCut.KURE), 0f)
+        assertEquals(0.76f, BeadCutGeometry.widthRatio(BeadCut.DAMLA), 0f)
         assertEquals(0.70f, BeadCutGeometry.widthRatio(BeadCut.ARPA), 0f)
         assertEquals(0.62f, BeadCutGeometry.widthRatio(BeadCut.KAPSUL), 0f)
         assertTrue(
             BeadCutGeometry.widthRatio(BeadCut.KURE) >
+                BeadCutGeometry.widthRatio(BeadCut.DAMLA)
+        )
+        assertTrue(
+            BeadCutGeometry.widthRatio(BeadCut.DAMLA) >
                 BeadCutGeometry.widthRatio(BeadCut.ARPA)
         )
         assertTrue(
@@ -199,10 +206,52 @@ class BeadCutGeometryTest {
     }
 
     @Test
+    fun damlaIsTeardropAsymmetricWithNarrowTopAndPlumpLowerBelly() {
+        val hw = BeadCutGeometry.DAMLA_WIDTH_RATIO
+        val cubics = BeadCutGeometry.normalizedCubics(BeadCut.DAMLA)
+        val first = cubics.first()
+        val last = cubics.last()
+        assertEquals(first.startX, last.endX, 1e-5f)
+        assertEquals(first.startY, last.endY, 1e-5f)
+        for (i in cubics.indices) {
+            val current = cubics[i]
+            val next = cubics[(i + 1) % cubics.size]
+            assertEquals("DAMLA joint $i x", current.endX, next.startX, 1e-5f)
+            assertEquals("DAMLA joint $i y", current.endY, next.startY, 1e-5f)
+        }
+        // Strictly X-symmetric, intentionally asymmetric top-to-bottom.
+        val boundary = BeadCutGeometry.sampleNormalizedBoundary(BeadCut.DAMLA, 32)
+        for ((x, y) in boundary) {
+            assertTrue(
+                "DAMLA outline must be X-symmetric at ($x,$y)",
+                boundary.any { (mx, my) -> abs(mx + x) <= 1e-3f && abs(my - y) <= 1e-3f },
+            )
+        }
+        val topNeck = widthAtY(BeadCut.DAMLA, -0.60f)
+        val lowerBelly = widthAtY(BeadCut.DAMLA, 0.34f)
+        val bottomShoulder = widthAtY(BeadCut.DAMLA, 0.60f)
+        assertEquals(hw, lowerBelly, 0.01f)
+        assertTrue(
+            "DAMLA lower belly ($lowerBelly) must be much wider than top neck ($topNeck)",
+            lowerBelly > topNeck + 0.30f,
+        )
+        assertTrue(
+            "DAMLA bottom shoulder ($bottomShoulder) must stay fuller than top neck ($topNeck)",
+            bottomShoulder > topNeck + 0.25f,
+        )
+        assertTrue(
+            "DAMLA top bore must be slimmer than bottom bore",
+            BeadCutGeometry.poleBoreScale(BeadCut.DAMLA, isTopPole = true) <
+                BeadCutGeometry.poleBoreScale(BeadCut.DAMLA, isTopPole = false),
+        )
+    }
+
+    @Test
     fun poleBoreScaleShrinksOnlyForNarrowerCuts() {
         assertEquals(1f, BeadCutGeometry.poleBoreScale(BeadCut.KURE), 0f)
         assertTrue(BeadCutGeometry.poleBoreScale(BeadCut.ARPA) in 0.6f..0.9f)
         assertTrue(BeadCutGeometry.poleBoreScale(BeadCut.KAPSUL) in 0.6f..0.9f)
+        assertTrue(BeadCutGeometry.poleBoreScale(BeadCut.DAMLA) in 0.6f..0.9f)
         assertTrue(
             BeadCutGeometry.poleBoreScale(BeadCut.ARPA) <
                 BeadCutGeometry.poleBoreScale(BeadCut.KAPSUL)

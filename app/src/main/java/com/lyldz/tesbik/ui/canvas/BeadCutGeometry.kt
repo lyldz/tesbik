@@ -7,7 +7,7 @@ import kotlin.math.tan
 import kotlin.math.tanh
 
 /**
- * Pure-Kotlin geometry for the three bead cuts. Coordinates are normalized to
+ * Pure-Kotlin geometry for the four bead cuts. Coordinates are normalized to
  * the bead radius `r` (the bead's half-height is `1r = 0.5D`), with the rope
  * axis on the local Y axis. Every silhouette stays inside the existing
  * 1.0D x 1.0D bead envelope so physics, collision constraints and all fixed
@@ -18,6 +18,10 @@ object BeadCutGeometry {
     const val KURE_WIDTH_RATIO = 1.00f
     const val ARPA_WIDTH_RATIO = 0.70f
     const val KAPSUL_WIDTH_RATIO = 0.62f
+    const val DAMLA_WIDTH_RATIO = 0.76f
+
+    /** Normalized Y coordinate of the teardrop's widest belly (below equator). */
+    const val DAMLA_BELLY_Y_R = 0.34f
 
     /**
      * Height of the short rounded shoulder cap at each pole of the capsule
@@ -97,6 +101,23 @@ object BeadCutGeometry {
         )
     }
 
+    private val DAMLA_CUBICS: List<CutCubic> = run {
+        val hw = DAMLA_WIDTH_RATIO
+        val bellyY = DAMLA_BELLY_Y_R
+        val bottomKappaY = (1f - bellyY) * KAPPA
+        val bottomKappaX = hw * KAPPA
+        listOf(
+            // Top-right graceful teardrop taper from narrow top pole to lower belly.
+            CutCubic(0f, -1f, hw * 0.12f, -1f, hw, -0.18f, hw, bellyY),
+            // Bottom-right plump rounded base back to bottom pole.
+            CutCubic(hw, bellyY, hw, bellyY + bottomKappaY, bottomKappaX, 1f, 0f, 1f),
+            // Bottom-left mirrored rounded base.
+            CutCubic(0f, 1f, -bottomKappaX, 1f, -hw, bellyY + bottomKappaY, -hw, bellyY),
+            // Top-left mirrored graceful teardrop taper back to top pole.
+            CutCubic(-hw, bellyY, -hw, -0.18f, -hw * 0.12f, -1f, 0f, -1f),
+        )
+    }
+
     /** One cubic Bezier segment in normalized bead-radius coordinates. */
     data class CutCubic(
         val startX: Float,
@@ -114,6 +135,7 @@ object BeadCutGeometry {
         BeadCut.KURE -> KURE_WIDTH_RATIO
         BeadCut.ARPA -> ARPA_WIDTH_RATIO
         BeadCut.KAPSUL -> KAPSUL_WIDTH_RATIO
+        BeadCut.DAMLA -> DAMLA_WIDTH_RATIO
     }
 
     /** Height of the cut in bead diameters; fixed at 1.00D for every cut. */
@@ -134,6 +156,17 @@ object BeadCutGeometry {
         BeadCut.KURE -> 1.00f
         BeadCut.ARPA -> 0.78f
         BeadCut.KAPSUL -> 0.84f
+        BeadCut.DAMLA -> 0.81f
+    }
+
+    /**
+     * Pole-aware thread-hole bore scale so asymmetric cuts like
+     * [BeadCut.DAMLA] keep a slimmer bore at the narrow top tip and a fuller
+     * bore at the rounded lower base.
+     */
+    fun poleBoreScale(cut: BeadCut, isTopPole: Boolean): Float = when (cut) {
+        BeadCut.DAMLA -> if (isTopPole) 0.72f else 0.90f
+        else -> poleBoreScale(cut)
     }
 
     fun safeTiltDegrees(tiltDeg: Float): Float =
@@ -186,6 +219,7 @@ object BeadCutGeometry {
         BeadCut.KURE -> emptyList()
         BeadCut.ARPA -> ARPA_CUBICS
         BeadCut.KAPSUL -> KAPSUL_CUBICS
+        BeadCut.DAMLA -> DAMLA_CUBICS
     }
 
     /**
