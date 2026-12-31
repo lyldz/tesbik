@@ -144,6 +144,7 @@ private class StrandRenderCache(
     sheenBrush: Brush,
     palette: TesbihPalette,
     lightSign: Float,
+    wearProfile: WearProfile,
 ) {
     // Single sampled centre curve for the frame.
     val curveX = FloatArray(ropeNodeCount)
@@ -363,6 +364,30 @@ private class StrandRenderCache(
         0.00f to palette.beadHighlight.copy(alpha = 0.44f),
         0.58f to palette.beadRim.copy(alpha = 0.10f),
         1.00f to palette.beadShadow.copy(alpha = 0.32f),
+    )
+    // Cached radial wear brushes for the imame (drawn through a translate /
+    // scale ellipse so the gradient follows the turned silhouette without
+    // per-frame allocation). Stops mirror buildWearStyle: patina deepens toward
+    // the rim and edgeTint stays transparent across the whole center.
+    val imameWearRadius: Float = d * ImameGeometry.HEIGHT_RATIO * 0.5f
+    val imameWearPatinaBrush: Brush = Brush.radialGradient(
+        0.00f to Color.Transparent,
+        0.54f to Color.Transparent,
+        0.74f to wearProfile.patinaColor.copy(alpha = 0.55f),
+        0.90f to wearProfile.patinaColor.copy(alpha = 0.82f),
+        1.00f to wearProfile.deepenColor.copy(alpha = 1.00f),
+        center = Offset.Zero,
+        radius = imameWearRadius,
+    )
+    val imameWearEdgeBrush: Brush = Brush.radialGradient(
+        0.00f to Color.Transparent,
+        0.60f to Color.Transparent,
+        0.76f to Color.Transparent,
+        0.80f to wearProfile.edgeTint.copy(alpha = 0.24f),
+        0.92f to wearProfile.edgeTint.copy(alpha = 0.62f),
+        1.00f to wearProfile.edgeTint.copy(alpha = 1.00f),
+        center = Offset.Zero,
+        radius = imameWearRadius,
     )
 
     // Scratch results of the last curve sample (no allocation).
@@ -816,6 +841,7 @@ fun TesbihBeadCanvas(
                 ),
                 palette = palette,
                 lightSign = lightSign,
+                wearProfile = wearProfile,
             )
             onDrawBehind {
                 // Draw-phase state read: schedules the next draw without recomposition.
@@ -3504,28 +3530,48 @@ private fun DrawScope.drawImame(
         }
 
         // 6) Subtle wear / patina tinting when wear is active (dulled gloss is
-        //    already folded into specStrength above).
+        //    already folded into specStrength above). Mirrors buildWearStyle:
+        //    gentle matte wash, radial patina stronger near the rim, and an
+        //    edgeTint ring that is strictly transparent across the center.
         if (wearProfile != null && wearSurface > 0.001f) {
             val surface = wearSurface.coerceIn(0f, 1f)
             drawRect(
                 color = wearProfile.matteColor,
-                alpha = (wearProfile.dullness * 0.42f * surface).coerceIn(0f, 1f),
+                alpha = (0.18f * wearProfile.dullness * surface).coerceIn(0f, 0.20f),
                 topLeft = Offset(clipLeft, clipTop),
                 size = clipSize,
             )
-            drawRect(
-                color = wearProfile.patinaColor,
-                alpha = ((wearProfile.darken * 0.50f + wearProfile.colorShift * 0.26f) * surface)
-                    .coerceIn(0f, 1f),
-                topLeft = Offset(clipLeft, clipTop),
-                size = clipSize,
-            )
-            drawRect(
-                color = wearProfile.edgeTint,
-                alpha = (wearProfile.edgeWear * 0.16f * surface).coerceIn(0f, 1f),
-                topLeft = Offset(clipLeft, clipTop),
-                size = clipSize,
-            )
+            val patinaAlpha = (
+                0.26f * (
+                    0.45f +
+                        0.30f * wearProfile.darken.coerceIn(0f, 1f) +
+                        0.25f * wearProfile.colorShift.coerceIn(0f, 1f)
+                    ) * surface
+                ).coerceIn(0f, 0.26f)
+            val edgeAlpha = (
+                0.24f * wearProfile.edgeWear.coerceIn(0f, 1f) * surface
+                ).coerceIn(0f, 0.24f)
+            val wearRadius = drawCache.imameWearRadius
+            translate(left = cx, top = cy) {
+                scale(
+                    scaleX = bodyHw / wearRadius,
+                    scaleY = 1f,
+                    pivot = Offset.Zero,
+                ) {
+                    drawCircle(
+                        brush = drawCache.imameWearPatinaBrush,
+                        radius = wearRadius,
+                        center = Offset.Zero,
+                        alpha = patinaAlpha,
+                    )
+                    drawCircle(
+                        brush = drawCache.imameWearEdgeBrush,
+                        radius = wearRadius,
+                        center = Offset.Zero,
+                        alpha = edgeAlpha,
+                    )
+                }
+            }
         }
 
         // 7) Curved 3D metallic collar (boğum) near the base, harmonized with
@@ -3883,7 +3929,7 @@ private fun DrawScope.drawImame(
             color = palette.durakGroove.copy(alpha = 0.62f),
             topLeft = Offset(cx - topBoreRx, topBoreY - topBoreRy),
             size = Size(topBoreRx * 2f, topBoreRy * 2f),
-            style = Stroke(width = d * 0.009f),
+            style = drawCache.imameBandThinEdgeStroke,
         )
         drawLine(
             color = palette.beadHighlight.copy(alpha = 0.34f),
@@ -3904,7 +3950,7 @@ private fun DrawScope.drawImame(
             color = palette.durakGroove.copy(alpha = 0.62f),
             topLeft = Offset(cx - bottomBoreRx, bottomBoreY - bottomBoreRy),
             size = Size(bottomBoreRx * 2f, bottomBoreRy * 2f),
-            style = Stroke(width = d * 0.009f),
+            style = drawCache.imameBandThinEdgeStroke,
         )
         drawLine(
             color = palette.beadHighlight.copy(alpha = 0.34f),

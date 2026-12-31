@@ -108,15 +108,16 @@ object ImameGeometry {
     }
 
     private fun kapsulRightSide(): List<ImameCubic> {
-        val collarX = 0.42f
+        val barrelX = 0.36f
+        val collarX = 0.35f
         return finialSegments() + listOf(
             ImameCubic(0.055f, -0.70f, 0.055f, -0.65f, 0.075f, -0.61f, 0.10f, -0.56f),
             // Crisp bevelled top shoulder into the barrel.
-            ImameCubic(0.10f, -0.56f, 0.18f, -0.49f, 0.44f, -0.44f, 0.44f, -0.34f),
+            ImameCubic(0.10f, -0.56f, 0.17f, -0.50f, barrelX, -0.45f, barrelX, -0.34f),
             // Straight parallel barrel wall.
-            ImameCubic(0.44f, -0.34f, 0.44f, -0.10f, 0.44f, 0.14f, 0.44f, 0.36f),
+            ImameCubic(barrelX, -0.34f, barrelX, -0.10f, barrelX, 0.14f, barrelX, 0.36f),
             // Clean lower bevel into the collar.
-            ImameCubic(0.44f, 0.36f, 0.44f, 0.42f, collarX, 0.46f, collarX, 0.50f),
+            ImameCubic(barrelX, 0.36f, barrelX, 0.42f, collarX, 0.46f, collarX, 0.50f),
             ImameCubic(collarX, 0.50f, collarX, 0.54f, collarX, 0.57f, collarX, 0.60f),
         ) + baseSegments(collarX)
     }
@@ -151,11 +152,11 @@ object ImameGeometry {
 
     val KAPSUL_SPEC: ImameSpec = ImameSpec(
         cut = BeadCut.KAPSUL,
-        bellyHalfWidthD = 0.44f,
-        collarHalfWidthD = 0.42f,
+        bellyHalfWidthD = 0.36f,
+        collarHalfWidthD = 0.35f,
         finialHalfWidthD = 0.075f,
         neckBandHalfWidthD = 0.085f,
-        baseBandHalfWidthD = 0.345f,
+        baseBandHalfWidthD = 0.29f,
         collarBandTopY = 0.480f,
         collarBandHeight = 0.150f,
         baseBandTopY = 0.625f,

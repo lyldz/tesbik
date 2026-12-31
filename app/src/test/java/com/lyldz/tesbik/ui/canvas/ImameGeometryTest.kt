@@ -61,7 +61,7 @@ class ImameGeometryTest {
             )
             assertTrue(
                 "$cut body must be substantial next to 1.0 D beads",
-                spec.bellyHalfWidthD in 0.38f..0.44f,
+                spec.bellyHalfWidthD in 0.36f..0.44f,
             )
             val boundary = ImameGeometry.sampleBoundary(cut, 24)
             var maxAbsX = 0f
@@ -91,8 +91,28 @@ class ImameGeometryTest {
         val kure = ImameGeometry.specFor(BeadCut.KURE)
         val arpa = ImameGeometry.specFor(BeadCut.ARPA)
         val kapsul = ImameGeometry.specFor(BeadCut.KAPSUL)
-        assertTrue("Kure must be fuller than Arpa", kure.bellyHalfWidthD > arpa.bellyHalfWidthD)
-        assertTrue("Kapsul barrel must be widest", kapsul.bellyHalfWidthD > kure.bellyHalfWidthD)
+        assertEquals("Kure imame full width", 0.84f, kure.bellyHalfWidthD * 2f, 1e-4f)
+        assertEquals("Arpa imame full width", 0.76f, arpa.bellyHalfWidthD * 2f, 1e-4f)
+        assertEquals("Kapsul imame full width", 0.72f, kapsul.bellyHalfWidthD * 2f, 1e-4f)
+        assertEquals(0.35f, kapsul.collarHalfWidthD, 1e-4f)
+        assertEquals(0.29f, kapsul.baseBandHalfWidthD, 1e-4f)
+        assertTrue(
+            "Imame widths must follow Kure > Arpa > Kapsul hierarchy",
+            kure.bellyHalfWidthD > arpa.bellyHalfWidthD &&
+                arpa.bellyHalfWidthD > kapsul.bellyHalfWidthD,
+        )
+        // Keep each imame proportional to its strand bead cut; the slim
+        // capsule imame must not look bulky (0.72D vs 0.62D bead = 1.16x).
+        val kureRatio = (kure.bellyHalfWidthD * 2f) / BeadCutGeometry.widthRatio(BeadCut.KURE)
+        val arpaRatio = (arpa.bellyHalfWidthD * 2f) / BeadCutGeometry.widthRatio(BeadCut.ARPA)
+        val kapsulRatio = (kapsul.bellyHalfWidthD * 2f) / BeadCutGeometry.widthRatio(BeadCut.KAPSUL)
+        assertEquals(0.84f, kureRatio, 1e-3f)
+        assertEquals(0.76f / 0.70f, arpaRatio, 1e-3f)
+        assertEquals(0.72f / 0.62f, kapsulRatio, 1e-3f)
+        assertTrue(
+            "Kapsul imame ratio $kapsulRatio must stay sleek next to 0.62D beads",
+            kapsulRatio in 1.05f..1.20f,
+        )
         assertTrue(
             "Arpa must be sleeker than Kure",
             ImameGeometry.widthAtY(BeadCut.ARPA, -0.30f) <
@@ -112,6 +132,24 @@ class ImameGeometryTest {
                 1e-3f,
             )
         }
+        // KAPSUL's collar -> base transition must taper cleanly without a
+        // sudden step while staying resolved inside ±0.50D.
+        val baseWidths = listOf(0.60f, 0.65f, 0.70f, 0.73f)
+            .map { y -> ImameGeometry.widthAtY(BeadCut.KAPSUL, y) }
+        for (i in 1 until baseWidths.size) {
+            assertTrue(
+                "Kapsul base transition must stay monotonic: $baseWidths",
+                baseWidths[i] <= baseWidths[i - 1] + 1e-3f,
+            )
+            assertTrue(
+                "Kapsul base transition must not step abruptly: $baseWidths",
+                baseWidths[i - 1] - baseWidths[i] <= 0.06f,
+            )
+        }
+        assertTrue(
+            "Kapsul base band ${kapsul.baseBandHalfWidthD} must fit inside silhouette",
+            kapsul.baseBandHalfWidthD <= baseWidths.last() + 0.01f,
+        )
         // Kure/Arpa are rounded/turned, not plain straight cylinders.
         assertTrue(
             "Kure shoulder must taper smoothly into the belly",
