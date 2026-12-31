@@ -24,7 +24,7 @@ class BeadCollisionInvariantTest {
 
     private val beadHalfD = 0.5f
     private val imameHalfD = 0.86f
-    private val dividerHalfHeightD = 0.11f
+    private val dividerHalfHeightD = DividerStyles.allStyles().maxOf { it.ryRatio }
     private val tol = 1e-3f
     private val viewportHeightD = 8.5f
     private val gapCenterFraction = 0.47f

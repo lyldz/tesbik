@@ -19,8 +19,8 @@ class BeadCutGeometryTest {
         assertEquals(1f, BeadCutGeometry.heightRatio(BeadCut.ARPA), 0f)
         assertEquals(1f, BeadCutGeometry.heightRatio(BeadCut.KAPSUL), 0f)
         assertEquals(1.00f, BeadCutGeometry.widthRatio(BeadCut.KURE), 0f)
-        assertEquals(0.78f, BeadCutGeometry.widthRatio(BeadCut.ARPA), 0f)
-        assertEquals(0.74f, BeadCutGeometry.widthRatio(BeadCut.KAPSUL), 0f)
+        assertEquals(0.70f, BeadCutGeometry.widthRatio(BeadCut.ARPA), 0f)
+        assertEquals(0.62f, BeadCutGeometry.widthRatio(BeadCut.KAPSUL), 0f)
         assertTrue(
             BeadCutGeometry.widthRatio(BeadCut.KURE) >
                 BeadCutGeometry.widthRatio(BeadCut.ARPA)
@@ -57,7 +57,156 @@ class BeadCutGeometryTest {
         assertTrue("Kapsul should be narrower than Kure", kapsulArea < kureArea * 0.85)
         assertTrue("Arpa area $arpaArea should be positive", arpaArea > unitCircleArea * 0.45)
         assertTrue("Kapsul area $kapsulArea should be positive", kapsulArea > unitCircleArea * 0.45)
+        assertTrue(
+            "Kapsul area $kapsulArea must clearly exceed Arpa area $arpaArea",
+            kapsulArea > arpaArea * 1.10,
+        )
         assertEquals(kureArea, unitCircleArea, 0.08)
+    }
+
+    @Test
+    fun threeCutsAreUnmistakablyDistinctInWidthProfile() {
+        val kureMid = widthAtY(BeadCut.KURE, 0f)
+        val arpaMid = widthAtY(BeadCut.ARPA, 0f)
+        val kapsulMid = widthAtY(BeadCut.KAPSUL, 0f)
+        assertTrue("Kure must be widest at the equator", kureMid > arpaMid + 0.20f)
+        assertTrue("Arpa must be clearly narrower than Kure", arpaMid > kapsulMid + 0.05f)
+
+        // Near the shoulders Kapsul stays wide and parallel while Arpa has
+        // already tapered sharply toward its almond poles.
+        for (y in listOf(-0.65f, 0.65f)) {
+            val arpa = widthAtY(BeadCut.ARPA, y)
+            val kapsul = widthAtY(BeadCut.KAPSUL, y)
+            assertTrue(
+                "at y=$y Kapsul ($kapsul) must be much wider than Arpa ($arpa)",
+                kapsul - arpa >= 0.15f,
+            )
+            val kure = widthAtY(BeadCut.KURE, y)
+            assertTrue("at y=$y Kure ($kure) must stay wider than Arpa ($arpa)", kure > arpa)
+        }
+        // At the very poles Arpa tapers to a fine point while Kapsul's short
+        // rounded shoulder is still visibly broader.
+        val arpaPole = widthAtY(BeadCut.ARPA, 0.90f)
+        val kapsulPole = widthAtY(BeadCut.KAPSUL, 0.90f)
+        assertTrue(
+            "Arpa pole width $arpaPole must be a small fraction of its belly",
+            arpaPole <= BeadCutGeometry.ARPA_WIDTH_RATIO * 0.32f,
+        )
+        assertTrue(
+            "Kapsul shoulder ($kapsulPole) must stay broader than Arpa pole ($arpaPole)",
+            kapsulPole > arpaPole * 1.5f,
+        )
+    }
+
+    @Test
+    fun kapsulHasStraightParallelWallsOverAtLeastHalfItsHeight() {
+        val hw = BeadCutGeometry.KAPSUL_WIDTH_RATIO
+        val barrelYs = listOf(-0.50f, -0.30f, 0f, 0.30f, 0.50f)
+        for (y in barrelYs) {
+            assertEquals(
+                "Kapsul wall at y=$y must be truly parallel",
+                hw,
+                widthAtY(BeadCut.KAPSUL, y),
+                1e-3f,
+            )
+        }
+        // The straight wall is an explicit cubic whose start, end and both
+        // control points all sit on x = +hw, spanning 60% of the bead height.
+        val straightSegment = BeadCutGeometry.normalizedCubics(BeadCut.KAPSUL)
+            .first { abs(it.startX - hw) <= 1e-5f && abs(it.endX - hw) <= 1e-5f && it.endY > it.startY }
+        val straightHeight = straightSegment.endY - straightSegment.startY
+        assertTrue(
+            "Kapsul straight wall height $straightHeight must span >= 50% of the 2r height",
+            straightHeight >= 1.0f,
+        )
+        val expectedStraight = 2f * (1f - BeadCutGeometry.KAPSUL_SHOULDER_HEIGHT_R)
+        assertEquals(expectedStraight, straightHeight, 1e-4f)
+    }
+
+    @Test
+    fun arpaPolesTaperSmoothlyFromBellyToTips() {
+        val hw = BeadCutGeometry.ARPA_WIDTH_RATIO
+        val widths = listOf(0f, 0.3f, 0.5f, 0.65f, 0.8f, 0.9f, 0.97f)
+            .map { y -> widthAtY(BeadCut.ARPA, y) }
+        assertEquals(hw, widths.first(), 0.005f)
+        for (i in 1 until widths.size) {
+            assertTrue(
+                "Arpa width must drop monotonically toward the pole: $widths",
+                widths[i] < widths[i - 1] - 0.01f,
+            )
+        }
+        // The tip itself is pointed (horizontal tangent at the pole), not a
+        // blunt semicircle shoulder like the old 0.78D cut.
+        val cubics = BeadCutGeometry.normalizedCubics(BeadCut.ARPA)
+        assertEquals(-1f, cubics.first().startY, 0f)
+        assertEquals(-1f, cubics.first().control1Y, 0f)
+        assertEquals(-1f, cubics.last().control2Y, 0f)
+        assertEquals(1f, cubics[1].control2Y, 0f)
+        // Vertical tangent at the equator keeps the belly smooth across the
+        // mirror seam.
+        assertEquals(hw, cubics[0].control2X, 0f)
+        assertEquals(hw, cubics[1].control1X, 0f)
+        assertEquals(-hw, cubics[2].control2X, 0f)
+        assertEquals(-hw, cubics[3].control1X, 0f)
+    }
+
+    @Test
+    fun cutsAreSymmetricClosedAndSmoothAtPoleAndWallJoints() {
+        for (cut in listOf(BeadCut.ARPA, BeadCut.KAPSUL)) {
+            val cubics = BeadCutGeometry.normalizedCubics(cut)
+            val first = cubics.first()
+            val last = cubics.last()
+            assertEquals("$cut loop must close in x", first.startX, last.endX, 1e-5f)
+            assertEquals("$cut loop must close in y", first.startY, last.endY, 1e-5f)
+            // Closed loop and C0 continuity at every joint.
+            for (i in cubics.indices) {
+                val current = cubics[i]
+                val next = cubics[(i + 1) % cubics.size]
+                assertEquals("$cut joint $i x", current.endX, next.startX, 1e-5f)
+                assertEquals("$cut joint $i y", current.endY, next.startY, 1e-5f)
+            }
+            // Strict X and Y symmetry of the sampled outline.
+            val boundary = BeadCutGeometry.sampleNormalizedBoundary(cut, 24)
+            for ((x, y) in boundary) {
+                assertTrue(
+                    "$cut outline must be X-symmetric at ($x,$y)",
+                    boundary.any { (mx, my) -> abs(mx + x) <= 1e-3f && abs(my - y) <= 1e-3f },
+                )
+                assertTrue(
+                    "$cut outline must be Y-symmetric at ($x,$y)",
+                    boundary.any { (mx, my) -> abs(mx - x) <= 1e-3f && abs(my + y) <= 1e-3f },
+                )
+            }
+            // Both poles sit exactly on (0, -1) / (0, +1) with horizontal
+            // tangents where the two mirrored halves meet.
+            val topPoleEnd = cubics.first { abs(it.endX) <= 1e-5f && abs(it.endY + 1f) <= 1e-5f }
+            val topPoleStart = cubics.first { abs(it.startX) <= 1e-5f && abs(it.startY + 1f) <= 1e-5f }
+            assertEquals("$cut top pole end tangent", topPoleEnd.endY, topPoleEnd.control2Y, 1e-5f)
+            assertEquals("$cut top pole start tangent", topPoleStart.startY, topPoleStart.control1Y, 1e-5f)
+            val bottomPoleEnd = cubics.first { abs(it.endX) <= 1e-5f && abs(it.endY - 1f) <= 1e-5f }
+            val bottomPoleStart = cubics.first { abs(it.startX) <= 1e-5f && abs(it.startY - 1f) <= 1e-5f }
+            assertEquals("$cut bottom pole end tangent", bottomPoleEnd.endY, bottomPoleEnd.control2Y, 1e-5f)
+            assertEquals("$cut bottom pole start tangent", bottomPoleStart.startY, bottomPoleStart.control1Y, 1e-5f)
+        }
+        // Kapsul: vertical tangent at both wall/shoulder joints.
+        val kapsul = BeadCutGeometry.normalizedCubics(BeadCut.KAPSUL)
+        val hw = BeadCutGeometry.KAPSUL_WIDTH_RATIO
+        assertEquals(-hw, kapsul[0].control1X, 0f)
+        assertEquals(hw, kapsul[1].control2X, 0f)
+        assertEquals(hw, kapsul[2].control1X, 0f)
+        assertEquals(hw, kapsul[2].control2X, 0f)
+        assertEquals(hw, kapsul[3].control1X, 0f)
+    }
+
+    @Test
+    fun poleBoreScaleShrinksOnlyForNarrowerCuts() {
+        assertEquals(1f, BeadCutGeometry.poleBoreScale(BeadCut.KURE), 0f)
+        assertTrue(BeadCutGeometry.poleBoreScale(BeadCut.ARPA) in 0.6f..0.9f)
+        assertTrue(BeadCutGeometry.poleBoreScale(BeadCut.KAPSUL) in 0.6f..0.9f)
+        assertTrue(
+            BeadCutGeometry.poleBoreScale(BeadCut.ARPA) <
+                BeadCutGeometry.poleBoreScale(BeadCut.KAPSUL)
+        )
     }
 
     @Test
@@ -189,5 +338,20 @@ class BeadCutGeometryTest {
             sum += x1.toDouble() * y2.toDouble() - x2.toDouble() * y1.toDouble()
         }
         return abs(sum) * 0.5
+    }
+
+    private fun widthAtY(cut: BeadCut, y: Float): Float {
+        val points = BeadCutGeometry.sampleNormalizedBoundary(cut, 64)
+        var maxAbsX = 0f
+        for (i in points.indices) {
+            val (x1, y1) = points[i]
+            val (x2, y2) = points[(i + 1) % points.size]
+            if ((y1 - y) * (y2 - y) <= 0f && abs(y2 - y1) > 1e-9f) {
+                val t = (y - y1) / (y2 - y1)
+                val x = x1 + t * (x2 - x1)
+                if (abs(x) > maxAbsX) maxAbsX = abs(x)
+            }
+        }
+        return maxAbsX
     }
 }

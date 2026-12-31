@@ -14,6 +14,7 @@ import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
@@ -26,6 +27,7 @@ import com.lyldz.tesbik.data.BeadCut
 import com.lyldz.tesbik.data.BeadMaterial
 import com.lyldz.tesbik.domain.WearMarkWeights
 import com.lyldz.tesbik.domain.WearMotif
+import com.lyldz.tesbik.ui.canvas.BeadCutGeometry
 import com.lyldz.tesbik.ui.canvas.buildBeadCutPath
 import kotlin.math.min
 
@@ -865,17 +867,20 @@ fun TesbihBeadSwatch(
         if (r <= 0f) return@Canvas
         val cx = w * 0.5f
         val cy = h * 0.5f
+        val cutScaleX = 0.60f + 0.40f * BeadCutGeometry.widthRatio(beadCut)
         // soft drop shadow
-        drawCircle(
+        val shadowRx = r * 1.28f * cutScaleX
+        val shadowCenter = Offset(cx + r * 0.12f * cutScaleX, cy + r * 0.20f)
+        drawOval(
             brush = Brush.radialGradient(
                 0f to Color.Black.copy(alpha = 0.55f),
                 0.6f to Color.Black.copy(alpha = 0.24f),
                 1f to Color.Transparent,
-                center = Offset(cx + r * 0.12f, cy + r * 0.20f),
+                center = shadowCenter,
                 radius = r * 1.28f,
             ),
-            radius = r * 1.28f,
-            center = Offset(cx + r * 0.12f, cy + r * 0.20f),
+            topLeft = Offset(shadowCenter.x - shadowRx, shadowCenter.y - r * 1.28f),
+            size = Size(shadowRx * 2f, r * 2.56f),
         )
         val shape = buildBeadCutPath(
             path = Path(),
@@ -893,7 +898,7 @@ fun TesbihBeadSwatch(
                     0.50f to palette.beadMid,
                     0.80f to palette.beadCore,
                     1.00f to palette.beadDeep,
-                    center = Offset(cx - r * 0.36f, cy - r * 0.42f),
+                    center = Offset(cx - r * 0.36f * cutScaleX, cy - r * 0.42f),
                     radius = r * 1.6f,
                 ),
                 radius = r,
@@ -904,7 +909,7 @@ fun TesbihBeadSwatch(
                     0f to palette.beadSpecular.copy(alpha = 0.72f * palette.specularStrength),
                     0.4f to palette.beadSpecular.copy(alpha = 0.28f * palette.specularStrength),
                     1f to Color.Transparent,
-                    center = Offset(cx - r * 0.34f, cy - r * 0.44f),
+                    center = Offset(cx - r * 0.34f * cutScaleX, cy - r * 0.44f),
                     radius = r * 0.62f,
                 ),
                 radius = r,
@@ -917,7 +922,7 @@ fun TesbihBeadSwatch(
                     0.4f to palette.beadRim.copy(alpha = 0.16f * palette.specularStrength),
                     0.72f to palette.beadRim.copy(alpha = 0.05f * palette.specularStrength),
                     1f to Color.Transparent,
-                    center = Offset(cx + r * 0.48f, cy + r * 0.50f),
+                    center = Offset(cx + r * 0.48f * cutScaleX, cy + r * 0.50f),
                     radius = r * 0.66f,
                 ),
                 radius = r * 0.66f,

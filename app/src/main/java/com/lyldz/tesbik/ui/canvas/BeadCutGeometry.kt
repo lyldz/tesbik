@@ -16,8 +16,15 @@ import kotlin.math.tanh
 object BeadCutGeometry {
     const val HEIGHT_RATIO = 1.00f
     const val KURE_WIDTH_RATIO = 1.00f
-    const val ARPA_WIDTH_RATIO = 0.78f
-    const val KAPSUL_WIDTH_RATIO = 0.74f
+    const val ARPA_WIDTH_RATIO = 0.70f
+    const val KAPSUL_WIDTH_RATIO = 0.62f
+
+    /**
+     * Height of the short rounded shoulder cap at each pole of the capsule
+     * cut, in bead-radius units. The remaining 1.20 r (60% of the bead
+     * height) is a genuinely straight, parallel cylinder wall.
+     */
+    const val KAPSUL_SHOULDER_HEIGHT_R = 0.40f
 
     /**
      * Soft upper bound for the rope-tangent tilt applied to beads, imame and
@@ -28,6 +35,67 @@ object BeadCutGeometry {
     const val MAX_BEAD_TILT_DEG = 8f
 
     private const val KAPPA = 0.5522848f
+    private const val KAPSUL_SHOULDER_KAPPA = KAPPA * 0.85f
+
+    private val ARPA_CUBICS: List<CutCubic> = run {
+        val hw = ARPA_WIDTH_RATIO
+        listOf(
+            CutCubic(0f, -1f, hw * 0.22f, -1f, hw, -0.42f, hw, 0f),
+            CutCubic(hw, 0f, hw, 0.42f, hw * 0.22f, 1f, 0f, 1f),
+            CutCubic(0f, 1f, -hw * 0.22f, 1f, -hw, 0.42f, -hw, 0f),
+            CutCubic(-hw, 0f, -hw, -0.42f, -hw * 0.22f, -1f, 0f, -1f),
+        )
+    }
+
+    private val KAPSUL_CUBICS: List<CutCubic> = run {
+        val hw = KAPSUL_WIDTH_RATIO
+        val shoulder = KAPSUL_SHOULDER_HEIGHT_R
+        val shoulderTop = -1f + shoulder
+        val shoulderBottom = 1f - shoulder
+        val straight = shoulderBottom - shoulderTop
+        val shoulderHandleY = KAPSUL_SHOULDER_KAPPA * shoulder
+        val shoulderHandleX = KAPSUL_SHOULDER_KAPPA * hw
+        listOf(
+            CutCubic(
+                -hw, shoulderTop,
+                -hw, shoulderTop - shoulderHandleY,
+                -shoulderHandleX, -1f,
+                0f, -1f,
+            ),
+            CutCubic(
+                0f, -1f,
+                shoulderHandleX, -1f,
+                hw, shoulderTop - shoulderHandleY,
+                hw, shoulderTop,
+            ),
+            // Exact straight parallel wall: both control points lie on x = hw
+            // and divide y linearly, so the cubic degenerates to a line.
+            CutCubic(
+                hw, shoulderTop,
+                hw, shoulderTop + straight / 3f,
+                hw, shoulderTop + straight * 2f / 3f,
+                hw, shoulderBottom,
+            ),
+            CutCubic(
+                hw, shoulderBottom,
+                hw, shoulderBottom + shoulderHandleY,
+                shoulderHandleX, 1f,
+                0f, 1f,
+            ),
+            CutCubic(
+                0f, 1f,
+                -shoulderHandleX, 1f,
+                -hw, shoulderBottom + shoulderHandleY,
+                -hw, shoulderBottom,
+            ),
+            CutCubic(
+                -hw, shoulderBottom,
+                -hw, shoulderBottom - straight / 3f,
+                -hw, shoulderBottom - straight * 2f / 3f,
+                -hw, shoulderTop,
+            ),
+        )
+    }
 
     /** One cubic Bezier segment in normalized bead-radius coordinates. */
     data class CutCubic(
@@ -56,6 +124,17 @@ object BeadCutGeometry {
      * outside the narrower silhouette. [BeadCut.KURE] keeps 1.0f unchanged.
      */
     fun wearScaleX(cut: BeadCut): Float = widthRatio(cut)
+
+    /**
+     * Horizontal scale of the recessed thread-hole bore at a pole. The
+     * narrower cuts taper to a smaller tip, so their pole bores shrink with
+     * the silhouette instead of spilling outside the tip.
+     */
+    fun poleBoreScale(cut: BeadCut): Float = when (cut) {
+        BeadCut.KURE -> 1.00f
+        BeadCut.ARPA -> 0.78f
+        BeadCut.KAPSUL -> 0.84f
+    }
 
     fun safeTiltDegrees(tiltDeg: Float): Float =
         if (tiltDeg.isFinite()) tiltDeg else 0f
@@ -105,60 +184,8 @@ object BeadCutGeometry {
      */
     fun normalizedCubics(cut: BeadCut): List<CutCubic> = when (cut) {
         BeadCut.KURE -> emptyList()
-        BeadCut.ARPA -> {
-            val hw = ARPA_WIDTH_RATIO
-            listOf(
-                CutCubic(0f, -1f, hw * 0.62f, -0.72f, hw, -0.32f, hw, 0f),
-                CutCubic(hw, 0f, hw, 0.32f, hw * 0.62f, 0.72f, 0f, 1f),
-                CutCubic(0f, 1f, -hw * 0.62f, 0.72f, -hw, 0.32f, -hw, 0f),
-                CutCubic(-hw, 0f, -hw, -0.32f, -hw * 0.62f, -0.72f, 0f, -1f),
-            )
-        }
-
-        BeadCut.KAPSUL -> {
-            val hw = KAPSUL_WIDTH_RATIO
-            val shoulderTop = -1f + hw
-            val shoulderBottom = 1f - hw
-            val straight = shoulderBottom - shoulderTop
-            listOf(
-                CutCubic(
-                    -hw, shoulderTop,
-                    -hw, shoulderTop - KAPPA * hw,
-                    -KAPPA * hw, -1f,
-                    0f, -1f,
-                ),
-                CutCubic(
-                    0f, -1f,
-                    KAPPA * hw, -1f,
-                    hw, shoulderTop - KAPPA * hw,
-                    hw, shoulderTop,
-                ),
-                CutCubic(
-                    hw, shoulderTop,
-                    hw, shoulderTop + straight / 3f,
-                    hw, shoulderTop + straight * 2f / 3f,
-                    hw, shoulderBottom,
-                ),
-                CutCubic(
-                    hw, shoulderBottom,
-                    hw, shoulderBottom + KAPPA * hw,
-                    KAPPA * hw, 1f,
-                    0f, 1f,
-                ),
-                CutCubic(
-                    0f, 1f,
-                    -KAPPA * hw, 1f,
-                    -hw, shoulderBottom + KAPPA * hw,
-                    -hw, shoulderBottom,
-                ),
-                CutCubic(
-                    -hw, shoulderBottom,
-                    -hw, shoulderBottom - straight / 3f,
-                    -hw, shoulderBottom - straight * 2f / 3f,
-                    -hw, shoulderTop,
-                ),
-            )
-        }
+        BeadCut.ARPA -> ARPA_CUBICS
+        BeadCut.KAPSUL -> KAPSUL_CUBICS
     }
 
     /**

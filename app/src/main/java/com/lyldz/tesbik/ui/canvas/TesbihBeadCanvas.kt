@@ -83,22 +83,18 @@ private const val MAX_POLES = 256
 private const val ITEM_KIND_BEAD = 0
 private const val ITEM_KIND_IMAME = 1
 
-/** Imame height in bead diameters. */
-private const val IMAME_HEIGHT_RATIO = 1.72f
+/** Imame height in bead diameters, synchronized with [ImameGeometry]. */
+private const val IMAME_HEIGHT_RATIO = ImameGeometry.HEIGHT_RATIO
 
 /**
- * Sculpted horizontal divider disk proportions, in bead diameters. Clearly
- * smaller than a bead (was 0.52 / 0.16): the disk spans 0.70 D x 0.22 D and sits
- * centred in the engine's 0.40 D separator seam (`DURAK_SEAM_EXTRA_D`, seat at
- * `DURAK_BEAD_HALF_D + DURAK_SEAM_EXTRA_D * 0.5f`), leaving an equal
- * (0.40 - 2 * 0.11) / 2 = 0.09 D gap to the bead above and the bead below, so
- * the ring reads as a delicate loose separator and never looks welded on.
+ * Legacy/default divider disk proportions in bead diameters. Each material now
+ * consumes its own [DividerStyle] (see [DividerStyles]) whose height stays
+ * safely inside the engine's 0.40 D separator seam (`DURAK_SEAM_EXTRA_D`, seat
+ * at `DURAK_BEAD_HALF_D + DURAK_SEAM_EXTRA_D * 0.5f`), leaving at least
+ * 0.07 D clearance above and below every disk.
  */
 internal const val DIVIDER_RX_RATIO = 0.35f
 internal const val DIVIDER_RY_RATIO = 0.11f
-
-/** Reeded ribs across the divider face; scales down with the narrower disk. */
-private const val DIVIDER_RIB_COUNT = 10
 
 /** Stroke/rib widths as fractions of the disk half-height so they scale with it. */
 private const val DIVIDER_GROOVE_W_RY = 0.0625f
@@ -202,6 +198,14 @@ private class StrandRenderCache(
     val imameVeinAPath = Path()
     val imameVeinBPath = Path()
     val imameStripePath = Path()
+    val imameBandPath = Path()
+    val imameArcPath = Path()
+    val imameVeinStrokeA = Stroke(width = d * 0.018f, cap = StrokeCap.Round)
+    val imameVeinStrokeB = Stroke(width = d * 0.012f, cap = StrokeCap.Round)
+    val imameBandEdgeStroke = Stroke(width = d * 0.010f, cap = StrokeCap.Round)
+    val imameBandThinEdgeStroke = Stroke(width = d * 0.007f, cap = StrokeCap.Round)
+    val imameSpecStripeStroke = Stroke(width = d * 0.050f, cap = StrokeCap.Round)
+    val imameOutlineStroke = Stroke(width = d * 0.012f, join = StrokeJoin.Round)
     val cordShadowOuter = Stroke(
         width = d * 0.095f * 2.10f,
         cap = StrokeCap.Round,
@@ -1424,6 +1428,8 @@ private fun DrawScope.drawStrand(
     // sampled once here; cord braid, beads, divider disks, imame and thread
     // holes all reuse these buffers and the local slope.
     val cache = renderCache
+    val dividerStyle = DividerStyles.styleFor(palette.material)
+    val dividerHalfD = dividerStyle.ryRatio
     cache.resetFrameCounts()
     val nodeCount = cache.ropeNodeCount
     val ropeSample = frame.rope
@@ -1724,7 +1730,7 @@ private fun DrawScope.drawStrand(
                 direction = direction,
                 baseYD = baseY,
                 neighborYD = durakY,
-                neighborHalfD = d * DIVIDER_RY_RATIO,
+                neighborHalfD = d * dividerHalfD,
             )
         }
         // Other moving items already collected this frame (in-flight queue or
@@ -1873,6 +1879,7 @@ private fun DrawScope.drawStrand(
             d = d,
             r = r,
             lightSign = lightSign,
+            beadCut = beadCut,
         )
     }
     for (idx in 0 until cache.movingCount) {
@@ -1883,6 +1890,7 @@ private fun DrawScope.drawStrand(
             d = d,
             r = r,
             lightSign = lightSign,
+            beadCut = beadCut,
         )
     }
 
@@ -1905,6 +1913,7 @@ private fun DrawScope.drawStrand(
             renderCache = cache,
             lightSign = lightSign,
             beadCut = beadCut,
+            dividerStyle = dividerStyle,
         )
     }
     for (idx in 0 until cache.movingCount) {
@@ -1925,6 +1934,7 @@ private fun DrawScope.drawStrand(
             renderCache = cache,
             lightSign = lightSign,
             beadCut = beadCut,
+            dividerStyle = dividerStyle,
         )
     }
 
@@ -1939,6 +1949,7 @@ private fun DrawScope.drawStrand(
             palette = palette,
             lightSign = lightSign,
             tiltDeg = cache.poleTilt[idx],
+            beadCut = beadCut,
         )
     }
 
@@ -1956,11 +1967,11 @@ private fun DrawScope.drawStrand(
         val tilt = cache.sampledTiltDeg
         val rotation = BeadCutGeometry.rotationDegrees(tilt)
         if (rotation != 0f) {
-            rotate(degrees = rotation, pivot = Offset(x, y)) {
-                drawDividerDisk(x, y, d, palette, snapGlow, lightSign, cache)
+                rotate(degrees = rotation, pivot = Offset(x, y)) {
+                drawDividerDisk(x, y, d, palette, snapGlow, lightSign, cache, dividerStyle)
             }
         } else {
-            drawDividerDisk(x, y, d, palette, snapGlow, lightSign, cache)
+            drawDividerDisk(x, y, d, palette, snapGlow, lightSign, cache, dividerStyle)
         }
     }
 
@@ -1984,11 +1995,12 @@ private fun DrawScope.drawItemShadow(
     d: Float,
     r: Float,
     lightSign: Float,
+    beadCut: BeadCut,
 ) {
     if (kind == ITEM_KIND_IMAME) {
-        drawImameShadow(x, y, d, lightSign)
+        drawImameShadow(x, y, d, lightSign, beadCut)
     } else {
-        drawBeadShadow(x, y, r, lightSign)
+        drawBeadShadow(x, y, r, lightSign, beadCut)
     }
 }
 
@@ -2009,13 +2021,26 @@ private fun DrawScope.drawStrandItem(
     renderCache: StrandRenderCache,
     lightSign: Float,
     beadCut: BeadCut = BeadCut.KURE,
+    dividerStyle: DividerStyle = DividerStyles.KEHRIBAR,
 ) {
     val depthShade = depthShadeFor(y, height, gapCenterY)
     if (kind == ITEM_KIND_IMAME) {
         // The elongated imame follows the same damped rope tangent as the
         // beads, cuts and thread holes.
         rotate(degrees = BeadCutGeometry.rotationDegrees(tiltDeg), pivot = Offset(x, y)) {
-            drawImame(x, y, d, palette, depthShade, lightSign, renderCache)
+            drawImame(
+                cx = x,
+                cy = y,
+                d = d,
+                palette = palette,
+                depthShade = depthShade,
+                lightSign = lightSign,
+                drawCache = renderCache,
+                beadCut = beadCut,
+                dividerStyle = dividerStyle,
+                wearFrame = wearFrame,
+                wearBeadId = wearBeadId,
+            )
         }
     } else {
         // The global key-light direction is kept for every cut; only the
@@ -2234,15 +2259,16 @@ private fun DrawScope.drawThreadHole(
     palette: TesbihPalette,
     lightSign: Float,
     tiltDeg: Float = 0f,
+    beadCut: BeadCut = BeadCut.KURE,
 ) {
     // Align the bore with the local rope tangent sampled at this pole.
     val rotation = BeadCutGeometry.rotationDegrees(tiltDeg)
     if (rotation != 0f) {
         rotate(degrees = rotation, pivot = Offset(x, poleY)) {
-            drawThreadHoleBody(x, poleY, gapBelow, r, d, palette, lightSign)
+            drawThreadHoleBody(x, poleY, gapBelow, r, d, palette, lightSign, beadCut)
         }
     } else {
-        drawThreadHoleBody(x, poleY, gapBelow, r, d, palette, lightSign)
+        drawThreadHoleBody(x, poleY, gapBelow, r, d, palette, lightSign, beadCut)
     }
 }
 
@@ -2254,8 +2280,10 @@ private fun DrawScope.drawThreadHoleBody(
     d: Float,
     palette: TesbihPalette,
     lightSign: Float,
+    beadCut: BeadCut,
 ) {
-    val cordW = d * 0.080f
+    val boreScale = BeadCutGeometry.poleBoreScale(beadCut)
+    val cordW = d * 0.080f * boreScale
     val aoRadius = r * 0.30f
     drawCircle(
         brush = Brush.radialGradient(
@@ -2306,12 +2334,20 @@ private fun DrawScope.drawThreadHoleBody(
 // Procedural 3D bead
 // ---------------------------------------------------------------------------
 
-private fun DrawScope.drawBeadShadow(cx: Float, cy: Float, r: Float, lightSign: Float) {
+private fun DrawScope.drawBeadShadow(
+    cx: Float,
+    cy: Float,
+    r: Float,
+    lightSign: Float,
+    beadCut: BeadCut = BeadCut.KURE,
+) {
     // Cast shadow falls down and away from the lit side (lower-left for right light).
-    val sx = cx - lightSign * r * 0.24f
+    val cutScaleX = 0.60f + 0.40f * BeadCutGeometry.widthRatio(beadCut)
+    val sx = cx - lightSign * r * 0.24f * cutScaleX
     val sy = cy + r * 0.20f
     val rad = r * 1.34f
-    drawCircle(
+    val radX = rad * cutScaleX
+    drawOval(
         brush = Brush.radialGradient(
             0.00f to Color.Black.copy(alpha = 0.55f),
             0.52f to Color.Black.copy(alpha = 0.30f),
@@ -2320,8 +2356,8 @@ private fun DrawScope.drawBeadShadow(cx: Float, cy: Float, r: Float, lightSign: 
             center = Offset(sx, sy),
             radius = rad,
         ),
-        radius = rad,
-        center = Offset(sx, sy),
+        topLeft = Offset(sx - radX, sy - rad),
+        size = Size(radX * 2f, rad * 2f),
     )
 }
 
@@ -2339,6 +2375,7 @@ private fun DrawScope.drawBeadBody(
     tiltDeg: Float = 0f,
 ) {
     val spec = (palette.specularStrength * glossFactor * illumination).coerceIn(0f, 1f)
+    val cutScaleX = 0.60f + 0.40f * BeadCutGeometry.widthRatio(beadCut)
     val rTone = hash01(seed, 11)
     val rVeinA = hash01(seed, 23)
     val rVeinB = hash01(seed, 37)
@@ -2364,7 +2401,7 @@ private fun DrawScope.drawBeadBody(
                 0.72f to palette.beadCore,
                 0.92f to palette.beadDeep,
                 1.00f to palette.beadShadow,
-                center = Offset(cx + lightSign * r * 0.36f, cy - r * 0.40f),
+                center = Offset(cx + lightSign * r * 0.36f * cutScaleX, cy - r * 0.40f),
                 radius = r * 1.66f,
             ),
             radius = r,
@@ -2383,7 +2420,7 @@ private fun DrawScope.drawBeadBody(
             color = if (rTone > 0.5f) palette.beadToneCool.copy(alpha = 0.035f)
             else palette.beadToneWarm.copy(alpha = 0.035f),
             radius = r,
-            center = Offset(cx + r * 0.10f, cy + r * 0.12f),
+            center = Offset(cx + r * 0.10f * cutScaleX, cy + r * 0.12f),
         )
 
         // 3) organic internal structure: translucent cloud pools, feathered
@@ -2541,8 +2578,8 @@ private fun DrawScope.drawBeadBody(
                 0.30f to Color.Black.copy(alpha = 0.25f),
                 0.58f to Color.Black.copy(alpha = 0.085f),
                 0.82f to Color.Transparent,
-                start = Offset(cx - lightSign * r * 1.05f, cy + r * 0.08f),
-                end = Offset(cx + lightSign * r * 0.95f, cy - r * 0.06f),
+                start = Offset(cx - lightSign * r * 1.05f * cutScaleX, cy + r * 0.08f),
+                end = Offset(cx + lightSign * r * 0.95f * cutScaleX, cy - r * 0.06f),
             ),
             radius = r,
             center = Offset(cx, cy),
@@ -2593,8 +2630,8 @@ private fun DrawScope.drawBeadBody(
 
         // 5) bright rim light hugging the lit edge (right side by default),
         //    with only a faint bounce on the lower shadow shoulder.
-        val rimCenter = Offset(cx + lightSign * r * 0.62f, cy - r * 0.04f)
-        val rimRadius = r * 0.58f
+        val rimCenter = Offset(cx + lightSign * r * 0.62f * cutScaleX, cy - r * 0.04f)
+        val rimRadius = r * (0.42f + 0.16f * cutScaleX)
         drawCircle(
             brush = Brush.radialGradient(
                 0.00f to palette.beadRim.copy(alpha = 0.50f * spec),
@@ -2608,17 +2645,19 @@ private fun DrawScope.drawBeadBody(
             center = rimCenter,
         )
         val rimArcStart = if (lightSign >= 0f) -68f else 112f
+        val rimArcHalfWidth = r * 0.94f * cutScaleX
+        val rimArcHalfHeight = r * 0.94f
         drawArc(
             color = palette.beadRim.copy(alpha = 0.62f * spec),
             startAngle = rimArcStart,
             sweepAngle = 136f,
             useCenter = false,
-            topLeft = Offset(cx - r * 0.94f, cy - r * 0.94f),
-            size = Size(r * 1.88f, r * 1.88f),
+            topLeft = Offset(cx - rimArcHalfWidth, cy - rimArcHalfHeight),
+            size = Size(rimArcHalfWidth * 2f, rimArcHalfHeight * 2f),
             style = Stroke(width = r * 0.075f, cap = StrokeCap.Round),
         )
         // tiny secondary bounce catch-light on the lower shadow shoulder
-        val bounceCenter = Offset(cx - lightSign * r * 0.44f, cy + r * 0.46f)
+        val bounceCenter = Offset(cx - lightSign * r * 0.44f * cutScaleX, cy + r * 0.46f)
         val bounceRadius = r * 0.24f
         drawCircle(
             brush = Brush.radialGradient(
@@ -2633,9 +2672,9 @@ private fun DrawScope.drawBeadBody(
         )
 
         // 6) lit-side key specular: broad soft crown + small crisp glint
-        val specX = cx + lightSign * r * 0.36f
+        val specX = cx + lightSign * r * 0.36f * cutScaleX
         val specY = cy - r * 0.43f
-        val specR = r * 0.56f
+        val specR = r * (0.42f + 0.14f * cutScaleX)
         drawCircle(
             brush = Brush.radialGradient(
                 0.00f to palette.beadSpecular.copy(alpha = 0.78f * spec),
@@ -2648,9 +2687,9 @@ private fun DrawScope.drawBeadBody(
             radius = specR,
             center = Offset(specX, specY),
         )
-        val glintX = cx + lightSign * r * 0.42f
+        val glintX = cx + lightSign * r * 0.42f * cutScaleX
         val glintY = cy - r * 0.50f
-        val glintR = r * 0.22f
+        val glintR = r * (0.16f + 0.06f * cutScaleX)
         drawCircle(
             brush = Brush.radialGradient(
                 0.00f to Color.White.copy(alpha = 0.96f * spec),
@@ -2677,9 +2716,10 @@ private fun DrawScope.drawDividerDisk(
     snapGlow: Float = 0f,
     lightSign: Float = 1f,
     renderCache: StrandRenderCache,
+    style: DividerStyle = DividerStyles.KEHRIBAR,
 ) {
-    val rx = d * DIVIDER_RX_RATIO
-    val ry = d * DIVIDER_RY_RATIO
+    val rx = d * style.rxRatio
+    val ry = d * style.ryRatio
     val glow = snapGlow.coerceIn(0f, 1f)
     val lightFromRight = lightSign >= 0f
 
@@ -2767,55 +2807,326 @@ private fun DrawScope.drawDividerDisk(
         size = faceSize,
     )
 
-    // 4) reeded / ribbed metal face: grooves + lit ridges following the oval.
-    //    Count and widths scale down with the smaller disk so the ribs stay
-    //    crisp and delicate instead of turning into a bulky block.
-    val fluteCount = DIVIDER_RIB_COUNT
+    // 4) material-specific craftsmanship. Every DividerCraftStyle has its own
+    //    silhouette/ornament language so dividers read apart even in grayscale.
     val grooveW = ry * DIVIDER_GROOVE_W_RY
     val ribW = ry * DIVIDER_RIB_W_RY
     val ribNodeR = ry * DIVIDER_RIB_NODE_R_RY
     val halfSpan = (Math.PI.toFloat() * 0.5f) * 0.93f
-    for (k in 0 until fluteCount - 1) {
-        val t = ((k + 1f) / fluteCount) * 2f - 1f
-        val theta = t * halfSpan
-        val x = cx + sin(theta) * faceRx * 0.93f
-        val extent = cos(theta) * faceRy * 0.86f
-        drawLine(
-            color = palette.durakGroove.copy(alpha = 0.52f),
-            start = Offset(x, cy - extent),
-            end = Offset(x, cy + extent),
-            strokeWidth = grooveW,
-            cap = StrokeCap.Round,
-        )
-    }
-    for (k in 0 until fluteCount) {
-        val t = ((k + 0.5f) / fluteCount) * 2f - 1f
-        val theta = t * halfSpan
-        val x = cx + sin(theta) * faceRx * 0.93f
-        val extent = cos(theta) * faceRy * 0.88f
-        // key light from the lit side (right by default)
-        val directionalT = if (lightFromRight) t else -t
-        val lit = 0.32f + 0.68f * ((directionalT * 0.5f + 0.5f).coerceIn(0f, 1f))
-        drawLine(
-            brush = Brush.verticalGradient(
-                0.00f to palette.durakLight.copy(alpha = (0.88f * lit).coerceIn(0f, 1f)),
-                0.30f to palette.durakLight.copy(alpha = (0.42f * lit).coerceIn(0f, 1f)),
-                0.58f to palette.durakBase.copy(alpha = 0.55f),
-                0.84f to palette.durakDark.copy(alpha = 0.70f),
-                1.00f to palette.durakGroove.copy(alpha = 0.50f),
-                startY = cy - extent,
-                endY = cy + extent,
-            ),
-            start = Offset(x, cy - extent),
-            end = Offset(x, cy + extent),
-            strokeWidth = ribW,
-            cap = StrokeCap.Round,
-        )
-        drawCircle(
-            color = palette.durakLight.copy(alpha = 0.58f * lit),
-            radius = ribNodeR,
-            center = Offset(x, cy - extent * 0.55f),
-        )
+    when (style.craft) {
+        DividerCraftStyle.REEDED_COIN -> {
+            val fluteCount = style.ornamentCount.coerceAtLeast(4)
+            for (k in 0 until fluteCount - 1) {
+                val t = ((k + 1f) / fluteCount) * 2f - 1f
+                val theta = t * halfSpan
+                val x = cx + sin(theta) * faceRx * 0.93f
+                val extent = cos(theta) * faceRy * 0.86f
+                drawLine(
+                    color = palette.durakGroove.copy(alpha = 0.52f),
+                    start = Offset(x, cy - extent),
+                    end = Offset(x, cy + extent),
+                    strokeWidth = grooveW,
+                    cap = StrokeCap.Round,
+                )
+            }
+            for (k in 0 until fluteCount) {
+                val t = ((k + 0.5f) / fluteCount) * 2f - 1f
+                val theta = t * halfSpan
+                val x = cx + sin(theta) * faceRx * 0.93f
+                val extent = cos(theta) * faceRy * 0.88f
+                val directionalT = if (lightFromRight) t else -t
+                val lit = 0.32f + 0.68f * ((directionalT * 0.5f + 0.5f).coerceIn(0f, 1f))
+                drawLine(
+                    brush = Brush.verticalGradient(
+                        0.00f to palette.durakLight.copy(alpha = (0.88f * lit).coerceIn(0f, 1f)),
+                        0.30f to palette.durakLight.copy(alpha = (0.42f * lit).coerceIn(0f, 1f)),
+                        0.58f to palette.durakBase.copy(alpha = 0.55f),
+                        0.84f to palette.durakDark.copy(alpha = 0.70f),
+                        1.00f to palette.durakGroove.copy(alpha = 0.50f),
+                        startY = cy - extent,
+                        endY = cy + extent,
+                    ),
+                    start = Offset(x, cy - extent),
+                    end = Offset(x, cy + extent),
+                    strokeWidth = ribW,
+                    cap = StrokeCap.Round,
+                )
+                drawCircle(
+                    color = palette.durakLight.copy(alpha = 0.58f * lit),
+                    radius = ribNodeR,
+                    center = Offset(x, cy - extent * 0.55f),
+                )
+            }
+        }
+
+        DividerCraftStyle.BRUSHED_FLAT -> {
+            val lines = style.ornamentCount.coerceAtLeast(5)
+            for (k in 0 until lines) {
+                val t = (k + 0.5f) / lines
+                val dy = (t * 2f - 1f) * faceRy * 0.78f
+                val halfSpanX = faceRx * 0.90f * sqrt(
+                    max(0f, 1f - (dy / faceRy) * (dy / faceRy))
+                )
+                val dark = k % 2 == 0
+                drawLine(
+                    color = palette.durakGroove.copy(alpha = if (dark) 0.34f else 0.20f),
+                    start = Offset(cx - halfSpanX, cy + dy),
+                    end = Offset(cx + halfSpanX, cy + dy),
+                    strokeWidth = ry * 0.030f,
+                    cap = StrokeCap.Round,
+                )
+                drawLine(
+                    color = palette.durakLight.copy(alpha = if (dark) 0.30f else 0.42f),
+                    start = Offset(cx - halfSpanX * 0.94f, cy + dy + ry * 0.035f),
+                    end = Offset(cx + halfSpanX * 0.94f, cy + dy + ry * 0.035f),
+                    strokeWidth = ry * 0.018f,
+                    cap = StrokeCap.Round,
+                )
+            }
+        }
+
+        DividerCraftStyle.STEPPED_COLLAR -> {
+            val steps = style.ornamentCount.coerceAtLeast(2)
+            for (step in 0 until steps) {
+                val factor = 0.84f - step * (0.50f / steps)
+                val stepRx = rx * factor
+                val stepRy = ry * factor
+                drawOval(
+                    brush = Brush.linearGradient(
+                        *(renderCache.dividerCoinStops),
+                        start = Offset(cx - stepRx, cy),
+                        end = Offset(cx + stepRx, cy),
+                    ),
+                    topLeft = Offset(cx - stepRx, cy - stepRy),
+                    size = Size(stepRx * 2f, stepRy * 2f),
+                )
+                drawOval(
+                    color = palette.durakGroove.copy(alpha = 0.58f),
+                    topLeft = Offset(cx - stepRx, cy - stepRy),
+                    size = Size(stepRx * 2f, stepRy * 2f),
+                    style = Stroke(width = ry * 0.052f),
+                )
+                drawOval(
+                    color = palette.durakLight.copy(alpha = 0.50f),
+                    topLeft = Offset(cx - stepRx * 0.94f, cy - stepRy * 0.94f),
+                    size = Size(stepRx * 1.88f, stepRy * 1.88f),
+                    style = Stroke(width = ry * 0.024f),
+                )
+            }
+        }
+
+        DividerCraftStyle.TWIN_RING -> {
+            val rings = style.ornamentCount.coerceAtLeast(2)
+            for (ring in 0 until rings) {
+                val factor = 0.84f - ring * (0.28f)
+                val ringRx = rx * factor
+                val ringRy = ry * factor
+                drawOval(
+                    color = palette.durakGroove.copy(alpha = 0.62f),
+                    topLeft = Offset(cx - ringRx, cy - ringRy),
+                    size = Size(ringRx * 2f, ringRy * 2f),
+                    style = Stroke(width = ry * 0.115f),
+                )
+                drawArc(
+                    color = palette.durakLight.copy(alpha = 0.88f),
+                    startAngle = if (lightFromRight) -68f else 112f,
+                    sweepAngle = 136f,
+                    useCenter = false,
+                    topLeft = Offset(cx - ringRx, cy - ringRy),
+                    size = Size(ringRx * 2f, ringRy * 2f),
+                    style = Stroke(width = ry * 0.060f, cap = StrokeCap.Round),
+                )
+                drawArc(
+                    color = palette.durakDark.copy(alpha = 0.74f),
+                    startAngle = if (lightFromRight) 112f else -68f,
+                    sweepAngle = 136f,
+                    useCenter = false,
+                    topLeft = Offset(cx - ringRx, cy - ringRy),
+                    size = Size(ringRx * 2f, ringRy * 2f),
+                    style = Stroke(width = ry * 0.055f, cap = StrokeCap.Round),
+                )
+            }
+        }
+
+        DividerCraftStyle.BEADED_ROSETTE -> {
+            val beads = style.ornamentCount.coerceAtLeast(6)
+            val beadR = min(ry * 0.30f, rx * 0.11f)
+            val ringRx = rx * 0.84f
+            val ringRy = ry * 0.78f
+            for (k in 0 until beads) {
+                val theta = (k.toFloat() / beads) * (Math.PI.toFloat() * 2f)
+                val x = cx + cos(theta) * ringRx
+                val y = cy + sin(theta) * ringRy
+                val lit = 0.38f + 0.62f * (
+                    ((if (lightFromRight) cos(theta) else -cos(theta)) * 0.5f + 0.5f)
+                )
+                drawCircle(
+                    color = palette.durakGroove.copy(alpha = 0.62f),
+                    radius = beadR * 1.08f,
+                    center = Offset(x, y + ry * 0.04f),
+                )
+                drawCircle(
+                    color = palette.durakBase,
+                    radius = beadR,
+                    center = Offset(x, y),
+                )
+                drawCircle(
+                    color = palette.durakLight.copy(alpha = (0.78f * lit).coerceIn(0f, 1f)),
+                    radius = beadR * 0.52f,
+                    center = Offset(
+                        x + (if (lightFromRight) -beadR * 0.18f else beadR * 0.18f),
+                        y - beadR * 0.22f,
+                    ),
+                )
+            }
+            val innerBeads = (beads / 2).coerceAtLeast(3)
+            val innerR = beadR * 0.62f
+            for (k in 0 until innerBeads) {
+                val theta = (k.toFloat() / innerBeads) * (Math.PI.toFloat() * 2f)
+                val x = cx + cos(theta) * rx * 0.48f
+                val y = cy + sin(theta) * ry * 0.42f
+                drawCircle(
+                    color = palette.durakLight.copy(alpha = 0.56f),
+                    radius = innerR,
+                    center = Offset(x, y),
+                )
+            }
+        }
+
+        DividerCraftStyle.FACETED_BAND -> {
+            val facets = style.ornamentCount.coerceAtLeast(3)
+            for (k in 0 until facets) {
+                val t = (k + 1f) / (facets + 1f)
+                val xTop = cx - faceRx * 0.84f + t * faceRx * 1.68f
+                val xBottom = 2f * cx - xTop
+                drawLine(
+                    color = palette.durakGroove.copy(alpha = 0.50f),
+                    start = Offset(xTop, cy - faceRy * 0.84f),
+                    end = Offset(xBottom, cy + faceRy * 0.84f),
+                    strokeWidth = grooveW,
+                    cap = StrokeCap.Round,
+                )
+                drawLine(
+                    color = palette.durakLight.copy(alpha = 0.38f),
+                    start = Offset(xBottom, cy - faceRy * 0.80f),
+                    end = Offset(xTop, cy + faceRy * 0.80f),
+                    strokeWidth = ribW * 0.62f,
+                    cap = StrokeCap.Round,
+                )
+            }
+            // Raised central facet band.
+            drawOval(
+                color = palette.durakGroove.copy(alpha = 0.46f),
+                topLeft = Offset(cx - faceRx * 0.92f, cy - faceRy * 0.20f),
+                size = Size(faceRx * 1.84f, faceRy * 0.40f),
+                style = Stroke(width = ry * 0.060f),
+            )
+            drawArc(
+                color = palette.durakLight.copy(alpha = 0.72f),
+                startAngle = if (lightFromRight) -34f else 146f,
+                sweepAngle = 68f,
+                useCenter = false,
+                topLeft = Offset(cx - faceRx * 0.88f, cy - faceRy * 0.80f),
+                size = Size(faceRx * 1.76f, faceRy * 1.60f),
+                style = Stroke(width = ry * 0.050f, cap = StrokeCap.Round),
+            )
+        }
+
+        DividerCraftStyle.SCALLOPED_PUL -> {
+            val lobes = style.ornamentCount.coerceAtLeast(6)
+            val lobeR = min(ry * 0.42f, rx * 0.12f)
+            for (k in 0 until lobes) {
+                val theta = (k.toFloat() / lobes) * (Math.PI.toFloat() * 2f)
+                val x = cx + cos(theta) * rx * 0.90f
+                val y = cy + sin(theta) * ry * 0.86f
+                if (k % 2 == 0) {
+                    drawCircle(
+                        color = palette.durakBase.copy(alpha = 0.92f),
+                        radius = lobeR,
+                        center = Offset(x, y),
+                    )
+                    drawCircle(
+                        color = palette.durakLight.copy(alpha = 0.62f),
+                        radius = lobeR * 0.46f,
+                        center = Offset(x - lightSign * lobeR * 0.20f, y - lobeR * 0.24f),
+                    )
+                } else {
+                    drawCircle(
+                        color = palette.durakGroove.copy(alpha = 0.54f),
+                        radius = lobeR * 0.86f,
+                        center = Offset(x, y),
+                    )
+                }
+            }
+            // Scalloped inner arc accents.
+            val innerLobes = (lobes / 2).coerceAtLeast(3)
+            for (k in 0 until innerLobes) {
+                val theta = (k.toFloat() / innerLobes) * (Math.PI.toFloat() * 2f)
+                val x = cx + cos(theta) * faceRx * 0.56f
+                val y = cy + sin(theta) * faceRy * 0.54f
+                drawCircle(
+                    color = palette.durakLight.copy(alpha = 0.48f),
+                    radius = lobeR * 0.42f,
+                    center = Offset(x, y),
+                )
+            }
+        }
+
+        DividerCraftStyle.ENGRAVED_DIAMOND -> {
+            val rings = (style.ornamentCount / 2).coerceIn(2, 4)
+            for (ring in 0 until rings) {
+                val factor = 0.88f - ring * (0.44f / rings)
+                val dx = faceRx * factor
+                val dy = faceRy * factor
+                val top = Offset(cx, cy - dy)
+                val right = Offset(cx + dx, cy)
+                val bottom = Offset(cx, cy + dy)
+                val left = Offset(cx - dx, cy)
+                val strokeW = if (ring == 0) grooveW else grooveW * 0.72f
+                drawLine(
+                    color = palette.durakGroove.copy(alpha = 0.58f),
+                    start = top,
+                    end = right,
+                    strokeWidth = strokeW,
+                    cap = StrokeCap.Round,
+                )
+                drawLine(
+                    color = palette.durakGroove.copy(alpha = 0.58f),
+                    start = right,
+                    end = bottom,
+                    strokeWidth = strokeW,
+                    cap = StrokeCap.Round,
+                )
+                drawLine(
+                    color = palette.durakGroove.copy(alpha = 0.58f),
+                    start = bottom,
+                    end = left,
+                    strokeWidth = strokeW,
+                    cap = StrokeCap.Round,
+                )
+                drawLine(
+                    color = palette.durakGroove.copy(alpha = 0.58f),
+                    start = left,
+                    end = top,
+                    strokeWidth = strokeW,
+                    cap = StrokeCap.Round,
+                )
+                drawLine(
+                    color = palette.durakLight.copy(alpha = 0.52f),
+                    start = Offset(top.x - lightSign * strokeW * 0.35f, top.y + dy * 0.10f),
+                    end = Offset(right.x - dx * 0.10f, right.y - lightSign * strokeW * 0.35f),
+                    strokeWidth = ribW * 0.45f,
+                    cap = StrokeCap.Round,
+                )
+                drawLine(
+                    color = palette.durakLight.copy(alpha = 0.40f),
+                    start = Offset(bottom.x - lightSign * strokeW * 0.35f, bottom.y - dy * 0.10f),
+                    end = Offset(left.x + dx * 0.10f, left.y - lightSign * strokeW * 0.35f),
+                    strokeWidth = ribW * 0.45f,
+                    cap = StrokeCap.Round,
+                )
+            }
+        }
     }
 
     // 5) outer bevel rings: crisp lit-side highlight + shadow-side shade
@@ -2890,34 +3201,104 @@ private fun DrawScope.drawDividerDisk(
 }
 
 // ---------------------------------------------------------------------------
-// Elongated conical/ribbed imame at position 100 (99 beads + 1 imame = 100)
+// Cut-aware turned imame at position 100 (99 beads + 1 imame = 100)
 // ---------------------------------------------------------------------------
 
-private fun buildImamePath(path: Path, cx: Float, cy: Float, d: Float): Path {
-    val halfHeight = d * IMAME_HEIGHT_RATIO * 0.5f
-    val hw = d * 0.31f
-    val top = cy - halfHeight
+private fun buildImamePath(
+    path: Path,
+    cx: Float,
+    cy: Float,
+    d: Float,
+    beadCut: BeadCut,
+): Path {
+    val cubics = ImameGeometry.normalizedCubics(beadCut)
     path.reset()
-    return path.apply {
-        moveTo(cx, top)
-        // right profile: finial tip -> turned neck -> ribbed cone -> collar -> base
-        cubicTo(cx + hw * 0.10f, top + d * 0.05f, cx + hw * 0.20f, top + d * 0.12f, cx + hw * 0.24f, top + d * 0.20f)
-        cubicTo(cx + hw * 0.36f, top + d * 0.25f, cx + hw * 0.36f, top + d * 0.32f, cx + hw * 0.26f, top + d * 0.38f)
-        cubicTo(cx + hw * 0.46f, top + d * 0.52f, cx + hw * 0.76f, top + d * 0.82f, cx + hw * 0.84f, top + d * 1.10f)
-        cubicTo(cx + hw * 0.98f, top + d * 1.20f, cx + hw * 0.98f, top + d * 1.32f, cx + hw * 0.78f, top + d * 1.40f)
-        cubicTo(cx + hw * 0.82f, top + d * 1.48f, cx + hw * 0.84f, top + d * 1.58f, cx + hw * 0.68f, top + d * 1.66f)
-        cubicTo(cx + hw * 0.38f, top + d * 1.74f, cx - hw * 0.38f, top + d * 1.74f, cx - hw * 0.68f, top + d * 1.66f)
-        cubicTo(cx - hw * 0.84f, top + d * 1.58f, cx - hw * 0.82f, top + d * 1.48f, cx - hw * 0.78f, top + d * 1.40f)
-        cubicTo(cx - hw * 0.98f, top + d * 1.32f, cx - hw * 0.98f, top + d * 1.20f, cx - hw * 0.84f, top + d * 1.10f)
-        cubicTo(cx - hw * 0.76f, top + d * 0.82f, cx - hw * 0.46f, top + d * 0.52f, cx - hw * 0.26f, top + d * 0.38f)
-        cubicTo(cx - hw * 0.36f, top + d * 0.32f, cx - hw * 0.36f, top + d * 0.25f, cx - hw * 0.24f, top + d * 0.20f)
-        cubicTo(cx - hw * 0.20f, top + d * 0.12f, cx - hw * 0.10f, top + d * 0.05f, cx, top)
-        close()
+    val first = cubics[0]
+    path.moveTo(cx + first.startX * d, cy + first.startY * d)
+    var i = 0
+    val count = cubics.size
+    while (i < count) {
+        val segment = cubics[i]
+        path.cubicTo(
+            cx + segment.control1X * d,
+            cy + segment.control1Y * d,
+            cx + segment.control2X * d,
+            cy + segment.control2Y * d,
+            cx + segment.endX * d,
+            cy + segment.endY * d,
+        )
+        i++
     }
+    path.close()
+    return path
 }
 
-private fun DrawScope.drawImameShadow(cx: Float, cy: Float, d: Float, lightSign: Float) {
-    val rx = d * 0.40f
+/**
+ * Closed curved band around the imame cylinder. Both long edges bow downward
+ * by [bow] at the centre (front of the cylinder) while meeting the sides at
+ * [topY] and `topY + thickness`, so collars / boğum bands share the same 3D
+ * perspective as the beads and divider disks.
+ */
+private fun buildCurvedBandPath(
+    path: Path,
+    cx: Float,
+    topY: Float,
+    halfWidth: Float,
+    thickness: Float,
+    bow: Float,
+): Path {
+    val left = cx - halfWidth
+    val right = cx + halfWidth
+    val ctrlOffsetX = halfWidth * 0.6666667f
+    val ctrlOffsetY = bow * 1.3333334f
+    path.reset()
+    path.moveTo(left, topY)
+    path.cubicTo(
+        left + ctrlOffsetX, topY + ctrlOffsetY,
+        right - ctrlOffsetX, topY + ctrlOffsetY,
+        right, topY,
+    )
+    path.lineTo(right, topY + thickness)
+    path.cubicTo(
+        right - ctrlOffsetX, topY + thickness + ctrlOffsetY,
+        left + ctrlOffsetX, topY + thickness + ctrlOffsetY,
+        left, topY + thickness,
+    )
+    path.close()
+    return path
+}
+
+/** Open curved arc across the front of the cylinder at side height [y]. */
+private fun buildCurvedArcPath(
+    path: Path,
+    cx: Float,
+    y: Float,
+    halfWidth: Float,
+    bow: Float,
+): Path {
+    val left = cx - halfWidth
+    val right = cx + halfWidth
+    val ctrlOffsetX = halfWidth * 0.6666667f
+    val ctrlOffsetY = bow * 1.3333334f
+    path.reset()
+    path.moveTo(left, y)
+    path.cubicTo(
+        left + ctrlOffsetX, y + ctrlOffsetY,
+        right - ctrlOffsetX, y + ctrlOffsetY,
+        right, y,
+    )
+    return path
+}
+
+private fun DrawScope.drawImameShadow(
+    cx: Float,
+    cy: Float,
+    d: Float,
+    lightSign: Float,
+    beadCut: BeadCut,
+) {
+    val spec = ImameGeometry.specFor(beadCut)
+    val rx = d * spec.bellyHalfWidthD * 1.28f
     val ry = d * 0.98f
     val shadowX = cx - lightSign * d * 0.10f
     val shadowY = cy + d * 0.12f
@@ -2930,9 +3311,39 @@ private fun DrawScope.drawImameShadow(cx: Float, cy: Float, d: Float, lightSign:
             center = Offset(shadowX, shadowY),
             radius = ry * 1.12f,
         ),
-        topLeft = Offset(shadowX - rx * 1.22f, shadowY - ry * 1.12f),
-        size = Size(rx * 2.44f, ry * 2.32f),
+        topLeft = Offset(shadowX - rx, shadowY - ry * 1.12f),
+        size = Size(rx * 2f, ry * 2.24f),
     )
+}
+
+/** Effective visual wear for the imame, mirroring the bead stage crossfade. */
+private fun imameWearSurface(frame: WearFrame, beadId: Int): Float {
+    if (!frame.active) return 0f
+    val currentStage = frame.currentStageFor(beadId)
+    val previousStage = frame.previousStageFor(beadId)
+    val durability = BeadWearModel.beadDurability(frame.seed, beadId)
+    val currentEffective = if (currentStage > 0) {
+        BeadWearModel.effectiveWear(
+            BeadWearModel.normalizedWearForStage(currentStage),
+            durability,
+        )
+    } else {
+        0f
+    }
+    val previousEffective = if (previousStage > 0) {
+        BeadWearModel.effectiveWear(
+            BeadWearModel.normalizedWearForStage(previousStage),
+            durability,
+        )
+    } else {
+        0f
+    }
+    val display = if (previousStage != currentStage) {
+        previousEffective + (currentEffective - previousEffective) * frame.crossfade
+    } else {
+        currentEffective
+    }
+    return display.coerceIn(0f, 1f)
 }
 
 private fun DrawScope.drawImame(
@@ -2943,24 +3354,42 @@ private fun DrawScope.drawImame(
     depthShade: Float,
     lightSign: Float,
     drawCache: StrandRenderCache,
+    beadCut: BeadCut,
+    dividerStyle: DividerStyle,
+    wearFrame: WearFrame,
+    wearBeadId: Int,
 ) {
-    val halfHeight = d * IMAME_HEIGHT_RATIO * 0.5f
-    val hw = d * 0.31f
+    val spec = ImameGeometry.specFor(beadCut)
+    val halfHeight = d * ImameGeometry.HEIGHT_RATIO * 0.5f
     val top = cy - halfHeight
-    val totalHeight = d * 1.78f
+    val bottom = cy + halfHeight
+    val totalHeight = bottom - top
+    val bodyHw = d * spec.maxHalfWidthD
+    val bellyHw = d * spec.bellyHalfWidthD
     val lightFromRight = lightSign >= 0f
-    val bodyPath = buildImamePath(drawCache.imameBodyPath, cx, cy, d)
-    val clipLeft = cx - hw * 1.25f
-    val clipTop = top - d * 0.04f
-    val clipSize = Size(hw * 2.5f, totalHeight + d * 0.08f)
+    val bodyPath = buildImamePath(drawCache.imameBodyPath, cx, cy, d, beadCut)
+    val clipPad = d * 0.06f
+    val clipLeft = cx - bodyHw - clipPad
+    val clipTop = top - clipPad
+    val clipSize = Size((bodyHw + clipPad) * 2f, totalHeight + clipPad * 2f)
+
+    val wearProfile = if (wearFrame.active) wearFrame.profile else null
+    val wearSurface = if (wearProfile != null) imameWearSurface(wearFrame, wearBeadId) else 0f
+    val glossFactor = if (wearProfile != null) {
+        (1f - wearProfile.dullness * wearSurface * 0.95f).coerceIn(0.05f, 1f)
+    } else {
+        1f
+    }
+    val specStrength = (palette.specularStrength * glossFactor).coerceIn(0f, 1f)
 
     clipPath(bodyPath) {
-        // 1) Material body: horizontal shading lit from the strand light side.
+        // 1) Cylindrical material body: multi-stop key-light gradient matching
+        //    palette.bead* so the imame belongs to the same material.
         drawRect(
             brush = Brush.linearGradient(
                 *(drawCache.imameBodyStops),
-                start = Offset(cx - hw, cy),
-                end = Offset(cx + hw, cy),
+                start = Offset(cx - bodyHw, cy),
+                end = Offset(cx + bodyHw, cy),
             ),
             topLeft = Offset(clipLeft, clipTop),
             size = clipSize,
@@ -2969,222 +3398,593 @@ private fun DrawScope.drawImame(
         drawRect(
             brush = Brush.verticalGradient(
                 0.00f to palette.beadHighlight.copy(alpha = 0.30f),
-                0.28f to Color.Transparent,
-                0.70f to Color.Transparent,
-                1.00f to palette.beadShadow.copy(alpha = 0.50f),
+                0.24f to Color.Transparent,
+                0.66f to Color.Transparent,
+                1.00f to palette.beadShadow.copy(alpha = 0.52f),
                 startY = top,
-                endY = top + totalHeight,
+                endY = bottom,
+            ),
+            topLeft = Offset(clipLeft, clipTop),
+            size = clipSize,
+        )
+        // 3) Shadow-side terminator matching the bead body lighting.
+        drawRect(
+            brush = Brush.linearGradient(
+                0.00f to Color.Black.copy(alpha = 0.42f),
+                0.34f to Color.Black.copy(alpha = 0.18f),
+                0.68f to Color.Transparent,
+                start = Offset(cx - lightSign * bodyHw, cy),
+                end = Offset(cx + lightSign * bodyHw, cy),
             ),
             topLeft = Offset(clipLeft, clipTop),
             size = clipSize,
         )
 
-        // 3) Subtle material veins so the imame belongs to the same stone/wood.
+        // 4) Material veins aligned with the turned axis (stronger on Kuka,
+        //    Abanoz, Yesim and Firuze; subtle on Oltu/Inci).
         if (palette.veinStrength > 0.01f) {
             val vs = palette.veinStrength
             val veinA = drawCache.imameVeinAPath.also {
                 it.reset()
-                it.moveTo(cx - hw * 0.55f, top + d * 0.44f)
+                it.moveTo(cx - bellyHw * 0.28f, top + d * 0.38f)
                 it.cubicTo(
-                    cx - hw * 0.10f, top + d * 0.62f,
-                    cx + hw * 0.30f, top + d * 0.74f,
-                    cx + hw * 0.66f, top + d * 0.98f,
+                    cx - bellyHw * 0.56f, top + d * 0.62f,
+                    cx - bellyHw * 0.02f, top + d * 0.92f,
+                    cx - bellyHw * 0.36f, top + d * 1.26f,
                 )
             }
             drawPath(
                 path = veinA,
-                color = palette.beadVein.copy(alpha = 0.22f * vs),
-                style = Stroke(width = d * 0.020f, cap = StrokeCap.Round),
+                color = palette.beadVein.copy(alpha = (0.24f * vs).coerceIn(0f, 1f)),
+                style = drawCache.imameVeinStrokeA,
             )
             val veinB = drawCache.imameVeinBPath.also {
                 it.reset()
-                it.moveTo(cx + hw * 0.42f, top + d * 0.50f)
+                it.moveTo(cx + bellyHw * 0.34f, top + d * 0.42f)
                 it.cubicTo(
-                    cx + hw * 0.05f, top + d * 0.66f,
-                    cx - hw * 0.25f, top + d * 0.80f,
-                    cx - hw * 0.62f, top + d * 1.00f,
+                    cx + bellyHw * 0.08f, top + d * 0.68f,
+                    cx + bellyHw * 0.58f, top + d * 0.96f,
+                    cx + bellyHw * 0.16f, top + d * 1.28f,
                 )
             }
             drawPath(
                 path = veinB,
-                color = palette.beadVeinLight.copy(alpha = 0.20f * vs),
-                style = Stroke(width = d * 0.014f, cap = StrokeCap.Round),
+                color = palette.beadVeinLight.copy(alpha = (0.20f * vs).coerceIn(0f, 1f)),
+                style = drawCache.imameVeinStrokeB,
             )
         }
 
-        // 4) Turned ribs on the ribbed conical section.
-        val ribOffsets = floatArrayOf(0.46f, 0.60f, 0.74f, 0.88f)
-        for (rib in ribOffsets) {
-            val y = top + d * rib
-            val halfSpan = hw * (0.52f + rib * 0.36f).coerceAtMost(0.92f)
-            drawLine(
-                color = palette.beadDeep.copy(alpha = 0.46f),
-                start = Offset(cx - halfSpan, y),
-                end = Offset(cx + halfSpan, y),
-                strokeWidth = d * 0.017f,
-                cap = StrokeCap.Round,
+        // 5) Curved turning grooves / barrel bevel highlights.
+        val arc = drawCache.imameArcPath
+        if (beadCut == BeadCut.KAPSUL) {
+            // Crisp bevel edges at the top and bottom of the cylindrical barrel.
+            buildCurvedArcPath(arc, cx, top + d * 0.52f, bodyHw * 1.04f, d * 0.036f)
+            drawPath(
+                path = arc,
+                color = palette.beadDeep.copy(alpha = 0.42f),
+                style = drawCache.imameBandEdgeStroke,
             )
-            drawLine(
-                color = palette.beadHighlight.copy(alpha = 0.32f),
-                start = Offset(cx - halfSpan * 0.94f, y + d * 0.016f),
-                end = Offset(cx + halfSpan * 0.94f, y + d * 0.016f),
-                strokeWidth = d * 0.010f,
-                cap = StrokeCap.Round,
+            buildCurvedArcPath(arc, cx, top + d * 0.56f, bodyHw * 1.02f, d * 0.036f)
+            drawPath(
+                path = arc,
+                color = palette.beadHighlight.copy(alpha = 0.28f),
+                style = drawCache.imameBandThinEdgeStroke,
+            )
+            buildCurvedArcPath(arc, cx, top + d * 1.20f, bodyHw * 1.04f, d * 0.038f)
+            drawPath(
+                path = arc,
+                color = palette.beadDeep.copy(alpha = 0.40f),
+                style = drawCache.imameBandEdgeStroke,
+            )
+            buildCurvedArcPath(arc, cx, top + d * 1.24f, bodyHw * 1.02f, d * 0.038f)
+            drawPath(
+                path = arc,
+                color = palette.beadHighlight.copy(alpha = 0.26f),
+                style = drawCache.imameBandThinEdgeStroke,
+            )
+        } else {
+            var grooveIndex = 0
+            while (grooveIndex < 3) {
+                val grooveY = top + d * (0.64f + grooveIndex * 0.16f)
+                val grooveHalf = bellyHw * (0.74f + grooveIndex * 0.13f)
+                buildCurvedArcPath(arc, cx, grooveY, grooveHalf, d * 0.030f)
+                drawPath(
+                    path = arc,
+                    color = palette.beadDeep.copy(alpha = 0.38f),
+                    style = drawCache.imameBandEdgeStroke,
+                )
+                buildCurvedArcPath(arc, cx, grooveY + d * 0.014f, grooveHalf * 0.96f, d * 0.030f)
+                drawPath(
+                    path = arc,
+                    color = palette.beadHighlight.copy(alpha = 0.26f),
+                    style = drawCache.imameBandThinEdgeStroke,
+                )
+                grooveIndex++
+            }
+        }
+
+        // 6) Subtle wear / patina tinting when wear is active (dulled gloss is
+        //    already folded into specStrength above).
+        if (wearProfile != null && wearSurface > 0.001f) {
+            val surface = wearSurface.coerceIn(0f, 1f)
+            drawRect(
+                color = wearProfile.matteColor,
+                alpha = (wearProfile.dullness * 0.42f * surface).coerceIn(0f, 1f),
+                topLeft = Offset(clipLeft, clipTop),
+                size = clipSize,
+            )
+            drawRect(
+                color = wearProfile.patinaColor,
+                alpha = ((wearProfile.darken * 0.50f + wearProfile.colorShift * 0.26f) * surface)
+                    .coerceIn(0f, 1f),
+                topLeft = Offset(clipLeft, clipTop),
+                size = clipSize,
+            )
+            drawRect(
+                color = wearProfile.edgeTint,
+                alpha = (wearProfile.edgeWear * 0.16f * surface).coerceIn(0f, 1f),
+                topLeft = Offset(clipLeft, clipTop),
+                size = clipSize,
             )
         }
 
-        // 5) Ornate metallic collar near the base: ribbed gold/metal ring.
-        val collarTop = top + d * 1.16f
-        val collarHeight = d * 0.26f
-        drawRect(
+        // 7) Curved 3D metallic collar (boğum) near the base, harmonized with
+        //    the active material's divider craftsmanship.
+        val collarHw = d * spec.collarHalfWidthD * 0.995f
+        val collarTop = cy + d * spec.collarBandTopY
+        val collarH = d * spec.collarBandHeight
+        val collarBow = d * 0.042f
+        val bandPath = buildCurvedBandPath(
+            drawCache.imameBandPath,
+            cx,
+            collarTop,
+            collarHw,
+            collarH,
+            collarBow,
+        )
+        drawPath(
+            path = bandPath,
             brush = Brush.linearGradient(
                 *(drawCache.imameCollarStops),
-                start = Offset(cx - hw, cy),
-                end = Offset(cx + hw, cy),
+                start = Offset(cx - collarHw * 1.08f, cy),
+                end = Offset(cx + collarHw * 1.08f, cy),
             ),
-            topLeft = Offset(clipLeft, collarTop),
-            size = Size(hw * 2.5f, collarHeight),
         )
-        drawRect(
-            brush = Brush.verticalGradient(
-                0.00f to palette.durakLight.copy(alpha = 0.66f),
-                0.32f to palette.durakLight.copy(alpha = 0.14f),
-                0.56f to Color.Transparent,
-                0.80f to palette.durakGroove.copy(alpha = 0.46f),
-                1.00f to palette.durakGroove.copy(alpha = 0.78f),
-                startY = collarTop,
-                endY = collarTop + collarHeight,
-            ),
-            topLeft = Offset(clipLeft, collarTop),
-            size = Size(hw * 2.5f, collarHeight),
+        buildCurvedArcPath(arc, cx, collarTop + d * 0.008f, collarHw * 0.94f, collarBow)
+        drawPath(
+            path = arc,
+            color = palette.durakLight.copy(alpha = 0.86f),
+            style = drawCache.imameBandEdgeStroke,
         )
-        // Reeded collar ribs
-        val collarRibs = 11
-        for (k in 0 until collarRibs) {
-            val t = (k + 0.5f) / collarRibs
-            val x = cx - hw * 0.78f + t * hw * 1.56f
-            val lit = 0.34f + 0.66f * (if (lightFromRight) t else 1f - t)
-            drawLine(
-                color = palette.durakGroove.copy(alpha = 0.55f),
-                start = Offset(x - d * 0.007f, collarTop + collarHeight * 0.12f),
-                end = Offset(x - d * 0.007f, collarTop + collarHeight * 0.88f),
-                strokeWidth = d * 0.009f,
-                cap = StrokeCap.Round,
-            )
-            drawLine(
-                color = palette.durakLight.copy(alpha = 0.78f * lit),
-                start = Offset(x + d * 0.006f, collarTop + collarHeight * 0.16f),
-                end = Offset(x + d * 0.006f, collarTop + collarHeight * 0.84f),
-                strokeWidth = d * 0.010f,
-                cap = StrokeCap.Round,
-            )
-        }
-        drawLine(
-            color = palette.durakLight.copy(alpha = 0.88f),
-            start = Offset(cx - hw * 0.84f, collarTop + d * 0.014f),
-            end = Offset(cx + hw * 0.84f, collarTop + d * 0.014f),
-            strokeWidth = d * 0.014f,
-            cap = StrokeCap.Round,
+        buildCurvedArcPath(arc, cx, collarTop + collarH - d * 0.012f, collarHw * 0.94f, collarBow)
+        drawPath(
+            path = arc,
+            color = palette.durakDark.copy(alpha = 0.80f),
+            style = drawCache.imameBandEdgeStroke,
         )
-        drawLine(
-            color = palette.durakDark.copy(alpha = 0.82f),
-            start = Offset(cx - hw * 0.84f, collarTop + collarHeight - d * 0.014f),
-            end = Offset(cx + hw * 0.84f, collarTop + collarHeight - d * 0.014f),
-            strokeWidth = d * 0.014f,
-            cap = StrokeCap.Round,
-        )
+        val collarRibs = (dividerStyle.ornamentCount / 2).coerceIn(3, 8)
+        when (dividerStyle.craft) {
+            DividerCraftStyle.TWIN_RING -> {
+                var ring = 0
+                while (ring < 2) {
+                    val fraction = if (ring == 0) 0.38f else 0.68f
+                    buildCurvedArcPath(
+                        arc,
+                        cx,
+                        collarTop + collarH * fraction,
+                        collarHw * 0.82f,
+                        collarBow * 0.65f,
+                    )
+                    drawPath(
+                        path = arc,
+                        color = if (ring == 0) palette.durakLight.copy(alpha = 0.72f)
+                        else palette.durakGroove.copy(alpha = 0.58f),
+                        style = drawCache.imameBandThinEdgeStroke,
+                    )
+                    ring++
+                }
+            }
 
-        // 6) Slim metallic neck rings near the tip.
-        val neckTop = top + d * 0.24f
-        val neckHeight = d * 0.075f
-        drawRect(
+            DividerCraftStyle.STEPPED_COLLAR -> {
+                var step = 1
+                while (step < 3) {
+                    val fraction = step / 3f
+                    buildCurvedArcPath(
+                        arc,
+                        cx,
+                        collarTop + collarH * fraction,
+                        collarHw * 0.84f,
+                        collarBow * 0.72f,
+                    )
+                    drawPath(
+                        path = arc,
+                        color = palette.durakGroove.copy(alpha = 0.62f),
+                        style = drawCache.imameBandThinEdgeStroke,
+                    )
+                    buildCurvedArcPath(
+                        arc,
+                        cx,
+                        collarTop + collarH * fraction + d * 0.007f,
+                        collarHw * 0.82f,
+                        collarBow * 0.72f,
+                    )
+                    drawPath(
+                        path = arc,
+                        color = palette.durakLight.copy(alpha = 0.50f),
+                        style = drawCache.imameBandThinEdgeStroke,
+                    )
+                    step++
+                }
+            }
+
+            DividerCraftStyle.BEADED_ROSETTE -> {
+                val beads = (dividerStyle.ornamentCount / 3).coerceIn(4, 6)
+                val beadR = collarH * 0.21f
+                var k = 0
+                while (k < beads) {
+                    val t = ((k + 0.5f) / beads) * 2f - 1f
+                    val x = cx + t * collarHw * 0.78f
+                    val y = collarTop + collarH * 0.50f + collarBow * (1f - t * t)
+                    val lightT = if (lightFromRight) t else -t
+                    val lit = 0.42f + 0.58f * ((lightT * 0.5f + 0.5f).coerceIn(0f, 1f))
+                    drawCircle(
+                        color = palette.durakGroove.copy(alpha = 0.62f),
+                        radius = beadR * 1.16f,
+                        center = Offset(x, y + d * 0.004f),
+                    )
+                    drawCircle(
+                        color = palette.durakBase,
+                        radius = beadR,
+                        center = Offset(x, y),
+                    )
+                    drawCircle(
+                        color = palette.durakLight.copy(alpha = (0.80f * lit).coerceIn(0f, 1f)),
+                        radius = beadR * 0.48f,
+                        center = Offset(x + lightSign * beadR * 0.18f, y - beadR * 0.20f),
+                    )
+                    k++
+                }
+            }
+
+            DividerCraftStyle.FACETED_BAND -> {
+                var k = 0
+                while (k < 4) {
+                    val tTop = -0.80f + k * 0.533f
+                    val tBottom = -0.80f + (3 - k) * 0.533f
+                    val x1 = cx + tTop * collarHw * 0.80f
+                    val y1 = collarTop + collarBow * (1f - tTop * tTop)
+                    val x2 = cx + tBottom * collarHw * 0.80f
+                    val y2 = collarTop + collarH + collarBow * (1f - tBottom * tBottom)
+                    drawLine(
+                        color = palette.durakGroove.copy(alpha = 0.52f),
+                        start = Offset(x1, y1),
+                        end = Offset(x2, y2),
+                        strokeWidth = d * 0.009f,
+                        cap = StrokeCap.Round,
+                    )
+                    k++
+                }
+            }
+
+            DividerCraftStyle.ENGRAVED_DIAMOND -> {
+                val xLeft = cx - collarHw * 0.72f
+                val xRight = cx + collarHw * 0.72f
+                val topOffset = collarBow * 0.48f
+                drawLine(
+                    color = palette.durakGroove.copy(alpha = 0.58f),
+                    start = Offset(xLeft, collarTop + topOffset),
+                    end = Offset(xRight, collarTop + collarH + topOffset),
+                    strokeWidth = d * 0.009f,
+                    cap = StrokeCap.Round,
+                )
+                drawLine(
+                    color = palette.durakGroove.copy(alpha = 0.58f),
+                    start = Offset(xRight, collarTop + topOffset),
+                    end = Offset(xLeft, collarTop + collarH + topOffset),
+                    strokeWidth = d * 0.009f,
+                    cap = StrokeCap.Round,
+                )
+                drawLine(
+                    color = palette.durakLight.copy(alpha = 0.50f),
+                    start = Offset(xLeft + d * 0.006f, collarTop + topOffset + d * 0.005f),
+                    end = Offset(xRight - d * 0.006f, collarTop + collarH + topOffset + d * 0.005f),
+                    strokeWidth = d * 0.006f,
+                    cap = StrokeCap.Round,
+                )
+            }
+
+            else -> {
+                var k = 0
+                while (k < collarRibs) {
+                    val t = ((k + 0.5f) / collarRibs) * 2f - 1f
+                    val x = cx + t * collarHw * 0.86f
+                    val arcOffset = collarBow * (1f - t * t)
+                    val yTop = collarTop + arcOffset + collarH * 0.10f
+                    val yBottom = collarTop + arcOffset + collarH * 0.90f
+                    val lightT = if (lightFromRight) t else -t
+                    val lit = 0.32f + 0.68f * ((lightT * 0.5f + 0.5f).coerceIn(0f, 1f))
+                    drawLine(
+                        color = palette.durakGroove.copy(alpha = 0.56f),
+                        start = Offset(x - d * 0.006f, yTop),
+                        end = Offset(x - d * 0.006f, yBottom),
+                        strokeWidth = d * 0.008f,
+                        cap = StrokeCap.Round,
+                    )
+                    drawLine(
+                        color = palette.durakLight.copy(alpha = (0.78f * lit).coerceIn(0f, 1f)),
+                        start = Offset(x + d * 0.006f, yTop),
+                        end = Offset(x + d * 0.006f, yBottom),
+                        strokeWidth = d * 0.010f,
+                        cap = StrokeCap.Round,
+                    )
+                    k++
+                }
+            }
+        }
+
+        // 8) Slim curved metallic neck band under the finial.
+        val neckHw = d * spec.neckBandHalfWidthD
+        val neckTop = cy - d * 0.685f
+        val neckH = d * 0.058f
+        val neckBow = d * 0.016f
+        val neckPath = buildCurvedBandPath(
+            drawCache.imameBandPath,
+            cx,
+            neckTop,
+            neckHw,
+            neckH,
+            neckBow,
+        )
+        drawPath(
+            path = neckPath,
             brush = Brush.linearGradient(
                 *(drawCache.imameNeckStops),
-                start = Offset(cx - hw * 0.6f, cy),
-                end = Offset(cx + hw * 0.6f, cy),
+                start = Offset(cx - neckHw * 1.15f, cy),
+                end = Offset(cx + neckHw * 1.15f, cy),
             ),
-            topLeft = Offset(cx - hw * 0.7f, neckTop),
-            size = Size(hw * 1.4f, neckHeight),
         )
-        // Small finial cap at the very tip.
-        drawOval(
+        buildCurvedArcPath(arc, cx, neckTop + d * 0.004f, neckHw * 0.90f, neckBow)
+        drawPath(
+            path = arc,
+            color = palette.durakLight.copy(alpha = 0.85f),
+            style = drawCache.imameBandThinEdgeStroke,
+        )
+        buildCurvedArcPath(arc, cx, neckTop + neckH - d * 0.008f, neckHw * 0.90f, neckBow)
+        drawPath(
+            path = arc,
+            color = palette.durakDark.copy(alpha = 0.78f),
+            style = drawCache.imameBandThinEdgeStroke,
+        )
+        when (dividerStyle.craft) {
+            DividerCraftStyle.TWIN_RING,
+            DividerCraftStyle.STEPPED_COLLAR -> {
+                buildCurvedArcPath(arc, cx, neckTop + neckH * 0.50f, neckHw * 0.78f, neckBow * 0.66f)
+                drawPath(
+                    path = arc,
+                    color = palette.durakGroove.copy(alpha = 0.58f),
+                    style = drawCache.imameBandThinEdgeStroke,
+                )
+            }
+
+            DividerCraftStyle.BEADED_ROSETTE -> {
+                var k = 0
+                while (k < 3) {
+                    val t = (k - 1) * 0.48f
+                    drawCircle(
+                        color = palette.durakLight.copy(alpha = 0.70f),
+                        radius = neckH * 0.17f,
+                        center = Offset(
+                            cx + t * neckHw * 0.72f,
+                            neckTop + neckH * 0.5f + neckBow * (1f - t * t),
+                        ),
+                    )
+                    k++
+                }
+            }
+
+            else -> Unit
+        }
+
+        // 9) Finial cap at the very top of the turned silhouette.
+        val finialHw = d * spec.finialHalfWidthD * 0.92f
+        val finialTop = cy - d * 0.842f
+        val finialH = d * 0.080f
+        val finialBow = d * 0.012f
+        val finialPath = buildCurvedBandPath(
+            drawCache.imameBandPath,
+            cx,
+            finialTop,
+            finialHw,
+            finialH,
+            finialBow,
+        )
+        drawPath(
+            path = finialPath,
             brush = Brush.linearGradient(
                 *(drawCache.imameFinialStops),
-                start = Offset(cx - hw * 0.3f, top),
-                end = Offset(cx + hw * 0.3f, top + d * 0.14f),
+                start = Offset(cx - finialHw * 1.10f, cy),
+                end = Offset(cx + finialHw * 1.10f, cy),
             ),
-            topLeft = Offset(cx - hw * 0.22f, top + d * 0.03f),
-            size = Size(hw * 0.44f, d * 0.12f),
+        )
+        buildCurvedArcPath(arc, cx, finialTop + d * 0.006f, finialHw * 0.85f, finialBow)
+        drawPath(
+            path = arc,
+            color = palette.durakLight.copy(alpha = 0.82f),
+            style = drawCache.imameBandThinEdgeStroke,
         )
 
-        // 7) Base ring + dark cord bore at the bottom of the imame.
-        val baseRingTop = top + d * 1.53f
-        drawRect(
+        // 10) Base ring above the lower bore.
+        val baseHw = d * spec.baseBandHalfWidthD
+        val baseTop = cy + d * spec.baseBandTopY
+        val baseH = d * spec.baseBandHeight
+        val baseBow = d * 0.028f
+        val basePath = buildCurvedBandPath(
+            drawCache.imameBandPath,
+            cx,
+            baseTop,
+            baseHw,
+            baseH,
+            baseBow,
+        )
+        drawPath(
+            path = basePath,
             brush = Brush.linearGradient(
                 *(drawCache.imameBaseStops),
-                start = Offset(cx - hw * 0.8f, cy),
-                end = Offset(cx + hw * 0.8f, cy),
+                start = Offset(cx - baseHw * 1.08f, cy),
+                end = Offset(cx + baseHw * 1.08f, cy),
             ),
-            topLeft = Offset(cx - hw * 0.96f, baseRingTop),
-            size = Size(hw * 1.92f, d * 0.075f),
         )
-        val boreTop = top + d * 1.67f
+        buildCurvedArcPath(arc, cx, baseTop + d * 0.006f, baseHw * 0.94f, baseBow)
+        drawPath(
+            path = arc,
+            color = palette.durakLight.copy(alpha = 0.80f),
+            style = drawCache.imameBandEdgeStroke,
+        )
+        buildCurvedArcPath(arc, cx, baseTop + baseH - d * 0.010f, baseHw * 0.94f, baseBow)
+        drawPath(
+            path = arc,
+            color = palette.durakDark.copy(alpha = 0.78f),
+            style = drawCache.imameBandEdgeStroke,
+        )
+        var baseGroove = 0
+        while (baseGroove < 3) {
+            val t = ((baseGroove + 0.5f) / 3f) * 2f - 1f
+            val x = cx + t * baseHw * 0.78f
+            val arcOffset = baseBow * (1f - t * t)
+            drawLine(
+                color = palette.durakGroove.copy(alpha = 0.52f),
+                start = Offset(x - d * 0.005f, baseTop + arcOffset + baseH * 0.16f),
+                end = Offset(x - d * 0.005f, baseTop + arcOffset + baseH * 0.84f),
+                strokeWidth = d * 0.007f,
+                cap = StrokeCap.Round,
+            )
+            drawLine(
+                color = palette.durakLight.copy(alpha = 0.62f),
+                start = Offset(x + d * 0.005f, baseTop + arcOffset + baseH * 0.18f),
+                end = Offset(x + d * 0.005f, baseTop + arcOffset + baseH * 0.82f),
+                strokeWidth = d * 0.008f,
+                cap = StrokeCap.Round,
+            )
+            baseGroove++
+        }
+
+        // 11) Crisp silk-cord entry / exit seating bores at both poles. The
+        //     whole imame is rotated by the local rope tilt in drawStrandItem,
+        //     so these bores stay centred on the local rope axis.
+        val topBoreY = cy - d * 0.790f
+        val topBoreRx = d * 0.052f
+        val topBoreRy = d * 0.028f
         drawOval(
-            color = Color.Black.copy(alpha = 0.72f),
-            topLeft = Offset(cx - d * 0.075f, boreTop),
-            size = Size(d * 0.15f, d * 0.075f),
+            color = Color.Black.copy(alpha = 0.78f),
+            topLeft = Offset(cx - topBoreRx, topBoreY - topBoreRy),
+            size = Size(topBoreRx * 2f, topBoreRy * 2f),
         )
         drawOval(
+            color = palette.durakGroove.copy(alpha = 0.62f),
+            topLeft = Offset(cx - topBoreRx, topBoreY - topBoreRy),
+            size = Size(topBoreRx * 2f, topBoreRy * 2f),
+            style = Stroke(width = d * 0.009f),
+        )
+        drawLine(
             color = palette.beadHighlight.copy(alpha = 0.34f),
-            topLeft = Offset(cx - d * 0.11f, boreTop - d * 0.018f),
-            size = Size(d * 0.22f, d * 0.09f),
-            style = Stroke(width = d * 0.011f, cap = StrokeCap.Round),
+            start = Offset(cx - topBoreRx * 0.70f, topBoreY + topBoreRy * 0.78f),
+            end = Offset(cx + topBoreRx * 0.70f, topBoreY + topBoreRy * 0.78f),
+            strokeWidth = d * 0.007f,
+            cap = StrokeCap.Round,
+        )
+        val bottomBoreY = cy + d * 0.815f
+        val bottomBoreRx = d * 0.064f
+        val bottomBoreRy = d * 0.030f
+        drawOval(
+            color = Color.Black.copy(alpha = 0.78f),
+            topLeft = Offset(cx - bottomBoreRx, bottomBoreY - bottomBoreRy),
+            size = Size(bottomBoreRx * 2f, bottomBoreRy * 2f),
+        )
+        drawOval(
+            color = palette.durakGroove.copy(alpha = 0.62f),
+            topLeft = Offset(cx - bottomBoreRx, bottomBoreY - bottomBoreRy),
+            size = Size(bottomBoreRx * 2f, bottomBoreRy * 2f),
+            style = Stroke(width = d * 0.009f),
+        )
+        drawLine(
+            color = palette.beadHighlight.copy(alpha = 0.34f),
+            start = Offset(cx - bottomBoreRx * 0.72f, bottomBoreY - bottomBoreRy * 0.78f),
+            end = Offset(cx + bottomBoreRx * 0.72f, bottomBoreY - bottomBoreRy * 0.78f),
+            strokeWidth = d * 0.007f,
+            cap = StrokeCap.Round,
         )
 
-        // 8) Crisp vertical specular stripe down the lit side.
+        // 12) Material specular streak, soft crown and glint scaled by
+        //     palette.specularStrength (never a crude flat white oval).
         val litSide = lightSign
         val stripe = drawCache.imameStripePath.also {
             it.reset()
-            it.moveTo(cx + litSide * hw * 0.46f, top + d * 0.40f)
+            it.moveTo(cx + litSide * bodyHw * 0.44f, top + d * 0.48f)
             it.cubicTo(
-                cx + litSide * hw * 0.50f, top + d * 0.66f,
-                cx + litSide * hw * 0.62f, top + d * 0.92f,
-                cx + litSide * hw * 0.58f, top + d * 1.14f,
+                cx + litSide * bodyHw * 0.54f, top + d * 0.66f,
+                cx + litSide * bodyHw * 0.60f, top + d * 0.92f,
+                cx + litSide * bodyHw * 0.50f, top + d * 1.18f,
             )
         }
         drawPath(
             path = stripe,
             brush = Brush.verticalGradient(
-                0.00f to palette.beadSpecular.copy(alpha = 0.10f),
-                0.24f to palette.beadSpecular.copy(alpha = 0.62f),
-                0.58f to palette.beadSpecular.copy(alpha = 0.38f),
-                0.86f to palette.beadSpecular.copy(alpha = 0.16f),
+                0.00f to palette.beadSpecular.copy(alpha = 0.08f * specStrength),
+                0.24f to palette.beadSpecular.copy(alpha = 0.62f * specStrength),
+                0.58f to palette.beadSpecular.copy(alpha = 0.36f * specStrength),
+                0.86f to palette.beadSpecular.copy(alpha = 0.14f * specStrength),
                 1.00f to Color.Transparent,
-                startY = top + d * 0.40f,
-                endY = top + d * 1.16f,
+                startY = top + d * 0.48f,
+                endY = top + d * 1.18f,
             ),
-            style = Stroke(width = d * 0.050f, cap = StrokeCap.Round),
+            style = drawCache.imameSpecStripeStroke,
         )
-        drawOval(
-            color = Color.White.copy(alpha = 0.66f * palette.specularStrength),
-            topLeft = Offset(cx + litSide * hw * 0.58f - d * 0.0325f, top + d * 0.36f),
-            size = Size(d * 0.065f, d * 0.15f),
-        )
-        // Bright rim bloom hugging the lit side
-        val imameRimX = cx + lightSign * hw * 0.72f
+        val crownX = cx + litSide * bodyHw * 0.40f
+        val crownY = top + d * 0.72f
+        val crownR = d * 0.34f
         drawCircle(
             brush = Brush.radialGradient(
-                0.00f to palette.beadRim.copy(alpha = 0.42f * palette.specularStrength),
-                0.55f to palette.beadRim.copy(alpha = 0.12f * palette.specularStrength),
+                0.00f to palette.beadSpecular.copy(alpha = 0.58f * specStrength),
+                0.38f to palette.beadSpecular.copy(alpha = 0.22f * specStrength),
+                0.74f to palette.beadSpecular.copy(alpha = 0.06f * specStrength),
                 1.00f to Color.Transparent,
-                center = Offset(imameRimX, cy + d * 0.18f),
-                radius = d * 0.42f,
+                center = Offset(crownX, crownY),
+                radius = crownR,
             ),
-            radius = d * 0.42f,
-            center = Offset(imameRimX, cy + d * 0.18f),
+            radius = crownR,
+            center = Offset(crownX, crownY),
+        )
+        val glintX = cx + litSide * bodyHw * 0.46f
+        val glintY = top + d * 0.56f
+        val glintRx = d * 0.030f
+        val glintRy = d * 0.074f
+        drawOval(
+            brush = Brush.radialGradient(
+                0.00f to palette.beadSpecular.copy(alpha = 0.88f * specStrength),
+                0.48f to palette.beadSpecular.copy(alpha = 0.34f * specStrength),
+                1.00f to Color.Transparent,
+                center = Offset(glintX, glintY),
+                radius = glintRy,
+            ),
+            topLeft = Offset(glintX - glintRx, glintY - glintRy),
+            size = Size(glintRx * 2f, glintRy * 2f),
+        )
+        val imameRimX = cx + lightSign * bodyHw * 0.80f
+        val imameRimY = cy + d * 0.18f
+        val imameRimR = d * 0.42f
+        drawCircle(
+            brush = Brush.radialGradient(
+                0.00f to palette.beadRim.copy(alpha = 0.42f * specStrength),
+                0.55f to palette.beadRim.copy(alpha = 0.12f * specStrength),
+                1.00f to Color.Transparent,
+                center = Offset(imameRimX, imameRimY),
+                radius = imameRimR,
+            ),
+            radius = imameRimR,
+            center = Offset(imameRimX, imameRimY),
         )
 
-        // 9) Depth darkening near the viewport edges.
+        // 13) Depth darkening near the viewport edges.
         val shade = depthShade.coerceIn(0f, 1f)
         if (shade > 0.004f) {
             drawRect(
@@ -3200,10 +4000,10 @@ private fun DrawScope.drawImame(
         path = bodyPath,
         brush = Brush.horizontalGradient(
             *(drawCache.imameOutlineStops),
-            startX = cx - hw,
-            endX = cx + hw,
+            startX = cx - bodyHw,
+            endX = cx + bodyHw,
         ),
-        style = Stroke(width = d * 0.012f, join = StrokeJoin.Round),
+        style = drawCache.imameOutlineStroke,
     )
 }
 

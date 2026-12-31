@@ -206,7 +206,8 @@ class TesbihViewModel(application: Application) : AndroidViewModel(application) 
                 val current = _uiState.value
                 soundEngine.playDurakLanded(
                     impactSpeedNormalized = event.impactSpeedNormalized,
-                    soundEnabled = current.soundEnabled
+                    soundEnabled = current.soundEnabled,
+                    material = current.material
                 )
                 if (current.hapticsLevel != HapticsLevel.OFF) {
                     hapticsEngine.playDurakLanded(
