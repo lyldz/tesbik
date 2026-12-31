@@ -13,6 +13,7 @@ import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -35,6 +36,8 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
@@ -42,6 +45,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -618,158 +622,224 @@ fun TesbihSettingsSheet(
             SeriesMode.OZEL
         )
     }
+    val scrollState = rememberScrollState()
+    val isScrolled = remember { derivedStateOf { scrollState.value > 0 } }
+    val reducedMotion = rememberReducedMotion()
+    val headerDividerAlpha by animateFloatAsState(
+        targetValue = if (isScrolled.value) 1f else 0f,
+        animationSpec = tween(
+            durationMillis = if (reducedMotion) 0 else 180,
+            easing = FastOutSlowInEasing,
+        ),
+        label = "settingsHeaderDivider",
+    )
 
     TesbihSheetContainer(onDismissRequest = onDismissRequest) { closeSheet ->
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 20.dp)
-                .padding(bottom = 26.dp),
-        ) {
-            SheetHeader(title = "Ayarlar", onClose = closeSheet)
-            Spacer(Modifier.height(12.dp))
-
-            SectionLabel("Malzeme")
-            Spacer(Modifier.height(6.dp))
-            Column(
-                modifier = Modifier.selectableGroup(),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                for (option in TesbihMaterialOrder) {
-                    MaterialOptionRow(
-                        material = option,
-                        selected = option == material,
-                        onClick = { onSelectMaterial(option) },
-                    )
-                }
-            }
-
-            Spacer(Modifier.height(16.dp))
-            SectionLabel("Tane Kesimi")
-            Spacer(Modifier.height(6.dp))
-            Column(
-                modifier = Modifier.selectableGroup(),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                for (option in BeadCut.values()) {
-                    BeadCutOptionRow(
-                        beadCut = option,
-                        material = material,
-                        selected = option == beadCut,
-                        onClick = { onSelectBeadCut(option) },
-                    )
-                }
-            }
-
-            Spacer(Modifier.height(16.dp))
-            SectionLabel("Seri Modu")
-            Spacer(Modifier.height(6.dp))
+        Column(modifier = Modifier.fillMaxWidth()) {
+            // Fixed header: stays below the drag handle while only the content scrolls.
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .selectableGroup(),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
+                    .padding(horizontal = 20.dp)
+                    .padding(bottom = 8.dp),
             ) {
-                for (rowIndex in 0 until 2) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        for (columnIndex in 0 until 3) {
-                            val mode = seriesOptions[rowIndex * 3 + columnIndex]
-                            SeriesSegment(
-                                label = seriesModeLabel(mode, customSeriesTarget),
-                                selected = mode == seriesMode,
-                                onClick = {
-                                    if (mode == SeriesMode.OZEL) {
-                                        showCustomTargetDialog = true
-                                    } else {
-                                        onSelectSeriesMode(mode)
-                                    }
-                                },
-                                modifier = Modifier.weight(1f),
-                            )
+                SheetHeader(title = "Ayarlar", onClose = closeSheet)
+            }
+            HorizontalDivider(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .graphicsLayer { alpha = headerDividerAlpha },
+                thickness = 1.dp,
+                color = if (palette.oledBlack) palette.outlineStrong else palette.outline,
+            )
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(scrollState)
+                    .padding(horizontal = 20.dp)
+                    .padding(top = 8.dp, bottom = 26.dp),
+            ) {
+                SectionLabel("Malzeme")
+                Spacer(Modifier.height(6.dp))
+                Column(
+                    modifier = Modifier.selectableGroup(),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    for (option in TesbihMaterialOrder) {
+                        MaterialOptionRow(
+                            material = option,
+                            selected = option == material,
+                            onClick = { onSelectMaterial(option) },
+                        )
+                    }
+                }
+
+                Spacer(Modifier.height(16.dp))
+                SectionLabel("Tane Kesimi")
+                Spacer(Modifier.height(6.dp))
+                Column(
+                    modifier = Modifier.selectableGroup(),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    for (option in BeadCut.values()) {
+                        BeadCutOptionRow(
+                            beadCut = option,
+                            material = material,
+                            selected = option == beadCut,
+                            onClick = { onSelectBeadCut(option) },
+                        )
+                    }
+                }
+
+                Spacer(Modifier.height(16.dp))
+                SectionLabel("Seri Modu")
+                Spacer(Modifier.height(6.dp))
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .selectableGroup(),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    for (rowIndex in 0 until 2) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            for (columnIndex in 0 until 3) {
+                                val mode = seriesOptions[rowIndex * 3 + columnIndex]
+                                SeriesSegment(
+                                    label = seriesModeLabel(mode, customSeriesTarget),
+                                    selected = mode == seriesMode,
+                                    onClick = {
+                                        if (mode == SeriesMode.OZEL) {
+                                            showCustomTargetDialog = true
+                                        } else {
+                                            onSelectSeriesMode(mode)
+                                        }
+                                    },
+                                    modifier = Modifier.weight(1f),
+                                )
+                            }
                         }
                     }
                 }
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    text = "Sübhanallah · Elhamdülillah · Allahu Ekber",
+                    style = TextStyle(
+                        fontSize = 15.sp,
+                        lineHeight = 20.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = palette.textSecondary,
+                    ),
+                )
+
+                Spacer(Modifier.height(16.dp))
+                SettingsGroupLabel("Ses ve Dokunsal Geri Bildirim")
+                Spacer(Modifier.height(8.dp))
+                SettingsGroupCard {
+                    ToggleSettingRow(
+                        label = "Tane Sesi",
+                        description = "Tane çarpışma ve durak sesleri.",
+                        glyph = if (soundEnabled) TesbihGlyph.SoundOn else TesbihGlyph.SoundOff,
+                        checked = soundEnabled,
+                        onToggle = { onSetSoundEnabled(!soundEnabled) },
+                    )
+                    SettingRowDivider()
+                    HapticsLevelRow(
+                        level = hapticsLevel,
+                        leadingGlyph = if (hapticsLevel.isEnabled) {
+                            TesbihGlyph.Vibration
+                        } else {
+                            TesbihGlyph.VibrationOff
+                        },
+                        onSelect = onSetHapticsLevel,
+                    )
+                }
+
+                Spacer(Modifier.height(16.dp))
+                SettingsGroupLabel("Çekim ve Kullanım")
+                Spacer(Modifier.height(8.dp))
+                SettingsGroupCard {
+                    ToggleSettingRow(
+                        label = "Tek Dokunuşla Çekme",
+                        description = "Tesbih alanına dokunarak bir tane ilerletir.",
+                        glyph = TesbihGlyph.Tap,
+                        checked = tapToAdvanceEnabled,
+                        onToggle = { onSetTapToAdvance(!tapToAdvanceEnabled) },
+                    )
+                    SettingRowDivider()
+                    ToggleSettingRow(
+                        label = "Ses Tuşlarıyla Çekme",
+                        description = "Ses açma veya kısma tuşuyla bir tane ilerletir.",
+                        glyph = TesbihGlyph.VolumeKeys,
+                        checked = volumeKeyAdvanceEnabled,
+                        onToggle = { onSetVolumeKeyAdvance(!volumeKeyAdvanceEnabled) },
+                    )
+                    SettingRowDivider()
+                    ToggleSettingRow(
+                        label = "Sol El Modu",
+                        description = "Kontrol paneli ve tesbih şeridi yer değiştirir.",
+                        glyph = TesbihGlyph.LeftHand,
+                        checked = leftHandMode,
+                        onToggle = { onSetLeftHandMode(!leftHandMode) },
+                    )
+                }
+
+                Spacer(Modifier.height(16.dp))
+                SettingsGroupLabel("Görünüm")
+                Spacer(Modifier.height(8.dp))
+                SettingsGroupCard {
+                    ToggleSettingRow(
+                        label = "Tam Siyah Tema (OLED)",
+                        description = "Arka plan ve yüzeyleri saf siyah yapar; tane renkleri korunur.",
+                        glyph = TesbihGlyph.Contrast,
+                        checked = oledBlackEnabled,
+                        onToggle = { onSetOledBlack(!oledBlackEnabled) },
+                    )
+                    SettingRowDivider()
+                    ToggleSettingRow(
+                        label = "Arapça Metni Göster",
+                        description = "Zikir adının üstünde Arapça hat görünür.",
+                        glyph = TesbihGlyph.ArabicText,
+                        checked = showArabic,
+                        onToggle = { onSetShowArabic(!showArabic) },
+                    )
+                    SettingRowDivider()
+                    ToggleSettingRow(
+                        label = "Görsel Aşınma",
+                        description = "Saydıkça boncuk yüzeyi malzemeye göre eskir; sayaçlar korunur.",
+                        glyph = TesbihGlyph.Wear,
+                        checked = wearEnabled,
+                        onToggle = { onSetWearEnabled(!wearEnabled) },
+                    )
+                }
+
+                Spacer(Modifier.height(16.dp))
+                SettingsGroupLabel("Koruma ve Ekran")
+                Spacer(Modifier.height(8.dp))
+                SettingsGroupCard {
+                    ToggleSettingRow(
+                        label = "Sıfırlama Koruması",
+                        description = "Sayacı sıfırlamadan önce onay ister.",
+                        glyph = TesbihGlyph.Shield,
+                        checked = resetProtectionEnabled,
+                        onToggle = { onSetResetProtection(!resetProtectionEnabled) },
+                    )
+                    SettingRowDivider()
+                    ToggleSettingRow(
+                        label = "Ekranı Açık Tut",
+                        description = "Ana ekranda uygulama açıkken ekranın kapanmasını engeller.",
+                        glyph = TesbihGlyph.KeepScreenOn,
+                        checked = keepScreenOnEnabled,
+                        onToggle = { onSetKeepScreenOn(!keepScreenOnEnabled) },
+                    )
+                }
+
+                Spacer(Modifier.height(14.dp))
+                DailyTotalSummary(dailyTotal = dailyTotal)
+                Spacer(Modifier.height(8.dp))
             }
-            Spacer(Modifier.height(6.dp))
-            Text(
-                text = "Sübhanallah · Elhamdülillah · Allahu Ekber",
-                style = TextStyle(
-                    fontSize = 15.sp,
-                    lineHeight = 20.sp,
-                    fontWeight = FontWeight.Medium,
-                    color = palette.textSecondary,
-                ),
-            )
-
-            Spacer(Modifier.height(16.dp))
-            SectionLabel("Tercihler")
-            Spacer(Modifier.height(2.dp))
-            ToggleSettingRow(
-                label = "Tane Sesi",
-                description = "Tane çarpışma ve durak sesleri.",
-                checked = soundEnabled,
-                onToggle = { onSetSoundEnabled(!soundEnabled) },
-            )
-            HapticsLevelRow(
-                level = hapticsLevel,
-                onSelect = onSetHapticsLevel,
-            )
-            ToggleSettingRow(
-                label = "Sol El Modu",
-                description = "Kontrol paneli ve tesbih şeridi yer değiştirir.",
-                checked = leftHandMode,
-                onToggle = { onSetLeftHandMode(!leftHandMode) },
-            )
-            ToggleSettingRow(
-                label = "Arapça Metni Göster",
-                description = "Zikir adının üstünde Arapça hat görünür.",
-                checked = showArabic,
-                onToggle = { onSetShowArabic(!showArabic) },
-            )
-            ToggleSettingRow(
-                label = "Tek Dokunuşla Çekme",
-                description = "Tesbih alanına dokunarak bir tane ilerletir.",
-                checked = tapToAdvanceEnabled,
-                onToggle = { onSetTapToAdvance(!tapToAdvanceEnabled) },
-            )
-            ToggleSettingRow(
-                label = "Görsel Aşınma",
-                description = "Saydıkça boncuk yüzeyi malzemeye göre eskir; sayaçlar korunur.",
-                checked = wearEnabled,
-                onToggle = { onSetWearEnabled(!wearEnabled) },
-            )
-            ToggleSettingRow(
-                label = "Ses Tuşlarıyla Çekme",
-                description = "Ses açma veya kısma tuşuyla bir tane ilerletir.",
-                checked = volumeKeyAdvanceEnabled,
-                onToggle = { onSetVolumeKeyAdvance(!volumeKeyAdvanceEnabled) },
-            )
-            ToggleSettingRow(
-                label = "Ekranı Açık Tut",
-                description = "Ana ekranda uygulama açıkken ekranın kapanmasını engeller.",
-                checked = keepScreenOnEnabled,
-                onToggle = { onSetKeepScreenOn(!keepScreenOnEnabled) },
-            )
-            ToggleSettingRow(
-                label = "Tam Siyah Tema (OLED)",
-                description = "Arka plan ve yüzeyleri saf siyah yapar; tane renkleri korunur.",
-                checked = oledBlackEnabled,
-                onToggle = { onSetOledBlack(!oledBlackEnabled) },
-            )
-            ToggleSettingRow(
-                label = "Sıfırlama Koruması",
-                description = "Sayacı sıfırlamadan önce onay ister.",
-                checked = resetProtectionEnabled,
-                onToggle = { onSetResetProtection(!resetProtectionEnabled) },
-            )
-
-            Spacer(Modifier.height(14.dp))
-            DailyTotalSummary(dailyTotal = dailyTotal)
-            Spacer(Modifier.height(8.dp))
         }
     }
 
@@ -1161,9 +1231,65 @@ private fun SeriesSegment(
 }
 
 @Composable
+private fun SettingsGroupLabel(text: String) {
+    val palette = TesbihTheme.palette
+    Text(
+        text = text,
+        style = MaterialTheme.typography.labelMedium.copy(
+            fontWeight = FontWeight.SemiBold,
+            color = palette.textSecondary,
+        ),
+    )
+}
+
+@Composable
+private fun SettingsGroupCard(
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    val palette = TesbihTheme.palette
+    val shape = RoundedCornerShape(16.dp)
+    val borderColor = if (palette.oledBlack) palette.outlineStrong else palette.outline
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(shape)
+            .background(palette.surfaceRaised)
+            .border(1.dp, borderColor, shape),
+        content = content,
+    )
+}
+
+@Composable
+private fun SettingRowDivider() {
+    val palette = TesbihTheme.palette
+    HorizontalDivider(
+        modifier = Modifier.padding(start = 50.dp, end = 14.dp),
+        thickness = 1.dp,
+        color = palette.outline,
+    )
+}
+
+@Composable
+private fun SettingLeadingIcon(glyph: TesbihGlyph) {
+    val palette = TesbihTheme.palette
+    Box(
+        modifier = Modifier.size(24.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        TesbihGlyphIcon(
+            glyph = glyph,
+            tint = palette.textSecondary,
+            modifier = Modifier.size(22.dp),
+            strokeWidth = 1.8.dp,
+        )
+    }
+}
+
+@Composable
 private fun ToggleSettingRow(
     label: String,
     description: String,
+    glyph: TesbihGlyph,
     checked: Boolean,
     onToggle: () -> Unit,
 ) {
@@ -1172,15 +1298,16 @@ private fun ToggleSettingRow(
         modifier = Modifier
             .fillMaxWidth()
             .heightIn(min = 60.dp)
-            .clip(RoundedCornerShape(12.dp))
             .toggleable(
                 value = checked,
                 role = Role.Switch,
                 onValueChange = { onToggle() },
             )
-            .padding(vertical = 6.dp, horizontal = 4.dp),
+            .padding(vertical = 8.dp, horizontal = 14.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
+        SettingLeadingIcon(glyph = glyph)
+        Spacer(Modifier.width(12.dp))
         Column(
             modifier = Modifier
                 .weight(1f)
@@ -1214,7 +1341,7 @@ private fun ToggleSettingRow(
                 checkedTrackColor = palette.accent,
                 checkedBorderColor = palette.accent,
                 uncheckedThumbColor = palette.textSecondary,
-                uncheckedTrackColor = palette.surfaceRaised,
+                uncheckedTrackColor = palette.surface,
                 uncheckedBorderColor = palette.outlineStrong,
             ),
         )
@@ -1224,72 +1351,78 @@ private fun ToggleSettingRow(
 @Composable
 private fun HapticsLevelRow(
     level: HapticsLevel,
+    leadingGlyph: TesbihGlyph,
     onSelect: (HapticsLevel) -> Unit,
 ) {
     val palette = TesbihTheme.palette
-    Column(
+    Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(vertical = 6.dp, horizontal = 4.dp),
+            .padding(vertical = 8.dp, horizontal = 14.dp),
+        verticalAlignment = Alignment.Top,
     ) {
-        Text(
-            text = "Titreşim",
-            style = TextStyle(
-                fontSize = 17.sp,
-                lineHeight = 22.sp,
-                fontWeight = FontWeight.SemiBold,
-                color = palette.textPrimary,
-            ),
-        )
-        Spacer(Modifier.height(2.dp))
-        Text(
-            text = "Her tanede kısa tık; dönümlerde belirgin çift vuruş.",
-            style = TextStyle(
-                fontSize = 15.sp,
-                lineHeight = 20.sp,
-                fontWeight = FontWeight.Medium,
-                color = palette.textSecondary,
-            ),
-        )
-        Spacer(Modifier.height(8.dp))
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .selectableGroup(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            for (option in HapticsLevel.values()) {
-                val selected = option == level
-                val shape = RoundedCornerShape(12.dp)
-                Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(50.dp)
-                        .clip(shape)
-                        .background(if (selected) palette.accent else palette.surface)
-                        .border(
-                            width = 1.dp,
-                            color = if (selected) palette.accent else palette.outlineStrong,
-                            shape = shape,
+        SettingLeadingIcon(glyph = leadingGlyph)
+        Spacer(Modifier.width(12.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = "Titreşim",
+                style = TextStyle(
+                    fontSize = 17.sp,
+                    lineHeight = 22.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = palette.textPrimary,
+                ),
+            )
+            Spacer(Modifier.height(2.dp))
+            Text(
+                text = "Her tanede kısa tık; dönümlerde belirgin çift vuruş.",
+                style = TextStyle(
+                    fontSize = 15.sp,
+                    lineHeight = 20.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = palette.textSecondary,
+                ),
+            )
+            Spacer(Modifier.height(8.dp))
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .selectableGroup(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                for (option in HapticsLevel.values()) {
+                    val selected = option == level
+                    val shape = RoundedCornerShape(12.dp)
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(50.dp)
+                            .clip(shape)
+                            .background(if (selected) palette.accent else palette.surface)
+                            .border(
+                                width = 1.dp,
+                                color = if (selected) palette.accent else palette.outlineStrong,
+                                shape = shape,
+                            )
+                            .selectable(
+                                selected = selected,
+                                role = Role.RadioButton,
+                                onClick = { onSelect(option) },
+                            ),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = option.displayName,
+                            style = TextStyle(
+                                fontSize = 16.sp,
+                                lineHeight = 22.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = if (selected) palette.onAccent else palette.textPrimary,
+                            ),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                         )
-                        .selectable(
-                            selected = selected,
-                            role = Role.RadioButton,
-                            onClick = { onSelect(option) },
-                        ),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text(
-                        text = option.displayName,
-                        style = TextStyle(
-                            fontSize = 16.sp,
-                            lineHeight = 22.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = if (selected) palette.onAccent else palette.textPrimary,
-                        ),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
+                    }
                 }
             }
         }

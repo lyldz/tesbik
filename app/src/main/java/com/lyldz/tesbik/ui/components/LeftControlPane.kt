@@ -85,6 +85,7 @@ import kotlin.math.sin
  */
 internal enum class TesbihGlyph {
     Settings, SoundOn, SoundOff, Vibration, VibrationOff, Reset, Plus, Close, Trash, Check, ChevronRight,
+    Tap, VolumeKeys, LeftHand, Contrast, ArabicText, Wear, Shield, KeepScreenOn,
 }
 
 @Composable
@@ -265,6 +266,160 @@ internal fun TesbihGlyphIcon(
                         lineTo(9f, 18.5f)
                     }
                     drawPath(chevron, tint, style = stroke)
+                }
+
+                TesbihGlyph.Tap -> {
+                    // Pointing hand with a tap ripple above the fingertip.
+                    drawRoundRect(
+                        color = tint,
+                        topLeft = Offset(7.2f, 12.0f),
+                        size = Size(11.2f, 8.6f),
+                        cornerRadius = CornerRadius(3.4f, 3.4f),
+                    )
+                    drawRoundRect(
+                        color = tint,
+                        topLeft = Offset(9.7f, 7.2f),
+                        size = Size(2.8f, 7.6f),
+                        cornerRadius = CornerRadius(1.4f, 1.4f),
+                    )
+                    drawLine(
+                        color = tint,
+                        start = Offset(7.8f, 15.4f),
+                        end = Offset(5.2f, 13.2f),
+                        strokeWidth = sw * 1.15f,
+                        cap = StrokeCap.Round,
+                    )
+                    drawArc(
+                        color = tint,
+                        startAngle = 200f,
+                        sweepAngle = 140f,
+                        useCenter = false,
+                        topLeft = Offset(11.1f - 4.4f, 8.6f - 4.4f),
+                        size = Size(8.8f, 8.8f),
+                        style = stroke,
+                    )
+                }
+
+                TesbihGlyph.VolumeKeys -> {
+                    // Volume rocker with plus and minus marks.
+                    drawRoundRect(
+                        color = tint,
+                        topLeft = Offset(8.4f, 2.6f),
+                        size = Size(7.2f, 18.8f),
+                        cornerRadius = CornerRadius(2.4f, 2.4f),
+                        style = stroke,
+                    )
+                    drawLine(tint, Offset(10.3f, 7.3f), Offset(13.7f, 7.3f), strokeWidth = sw, cap = StrokeCap.Round)
+                    drawLine(tint, Offset(12.0f, 5.6f), Offset(12.0f, 9.0f), strokeWidth = sw, cap = StrokeCap.Round)
+                    drawLine(tint, Offset(10.3f, 16.7f), Offset(13.7f, 16.7f), strokeWidth = sw, cap = StrokeCap.Round)
+                }
+
+                TesbihGlyph.LeftHand -> {
+                    // Open hand silhouette with thumb on the left.
+                    drawRoundRect(
+                        color = tint,
+                        topLeft = Offset(6.4f, 10.6f),
+                        size = Size(11.2f, 9.8f),
+                        cornerRadius = CornerRadius(3.2f, 3.2f),
+                    )
+                    drawRoundRect(
+                        color = tint,
+                        topLeft = Offset(7.5f, 6.2f),
+                        size = Size(2.2f, 7.0f),
+                        cornerRadius = CornerRadius(1.1f, 1.1f),
+                    )
+                    drawRoundRect(
+                        color = tint,
+                        topLeft = Offset(10.8f, 4.9f),
+                        size = Size(2.2f, 8.3f),
+                        cornerRadius = CornerRadius(1.1f, 1.1f),
+                    )
+                    drawRoundRect(
+                        color = tint,
+                        topLeft = Offset(14.1f, 5.9f),
+                        size = Size(2.2f, 7.3f),
+                        cornerRadius = CornerRadius(1.1f, 1.1f),
+                    )
+                    drawLine(
+                        color = tint,
+                        start = Offset(6.8f, 14.4f),
+                        end = Offset(4.0f, 12.0f),
+                        strokeWidth = sw * 1.25f,
+                        cap = StrokeCap.Round,
+                    )
+                }
+
+                TesbihGlyph.Contrast -> {
+                    // Half-filled disc: contrast / pure-black OLED theme.
+                    drawArc(
+                        color = tint,
+                        startAngle = -90f,
+                        sweepAngle = 180f,
+                        useCenter = true,
+                        topLeft = Offset(5f, 5f),
+                        size = Size(14f, 14f),
+                    )
+                    drawCircle(tint, radius = 7f, center = Offset(12f, 12f), style = stroke)
+                }
+
+                TesbihGlyph.ArabicText -> {
+                    // Minimal Arabic-style bowl letter with its dot below.
+                    val body = Path().apply {
+                        moveTo(4.3f, 11.0f)
+                        quadraticTo(4.5f, 13.8f, 7.6f, 15.2f)
+                        quadraticTo(12.2f, 17.2f, 16.2f, 14.6f)
+                        quadraticTo(18.4f, 13.3f, 19.6f, 10.6f)
+                    }
+                    drawPath(body, tint, style = stroke)
+                    drawCircle(tint, radius = 1.1f, center = Offset(10.6f, 19.1f))
+                }
+
+                TesbihGlyph.Wear -> {
+                    // Bead outline with two surface scratches.
+                    drawCircle(tint, radius = 6.8f, center = Offset(12f, 12f), style = stroke)
+                    drawLine(tint, Offset(9.0f, 14.4f), Offset(11.7f, 11.5f), strokeWidth = sw, cap = StrokeCap.Round)
+                    drawLine(tint, Offset(13.0f, 15.0f), Offset(15.0f, 12.5f), strokeWidth = sw, cap = StrokeCap.Round)
+                }
+
+                TesbihGlyph.Shield -> {
+                    // Shield with a confirmation check: reset protection.
+                    val shield = Path().apply {
+                        moveTo(12f, 3.2f)
+                        lineTo(19f, 5.8f)
+                        lineTo(19f, 11.2f)
+                        cubicTo(19f, 15.8f, 16f, 19.2f, 12f, 20.8f)
+                        cubicTo(8f, 19.2f, 5f, 15.8f, 5f, 11.2f)
+                        lineTo(5f, 5.8f)
+                        close()
+                    }
+                    drawPath(shield, tint, style = stroke)
+                    val check = Path().apply {
+                        moveTo(8.8f, 12.0f)
+                        lineTo(11.2f, 14.4f)
+                        lineTo(15.4f, 9.7f)
+                    }
+                    drawPath(check, tint, style = stroke)
+                }
+
+                TesbihGlyph.KeepScreenOn -> {
+                    // Display with a power symbol: keep the screen awake.
+                    drawRoundRect(
+                        color = tint,
+                        topLeft = Offset(4.0f, 5.2f),
+                        size = Size(16f, 13.6f),
+                        cornerRadius = CornerRadius(2.4f, 2.4f),
+                        style = stroke,
+                    )
+                    drawArc(
+                        color = tint,
+                        startAngle = -55f,
+                        sweepAngle = 290f,
+                        useCenter = false,
+                        topLeft = Offset(12f - 3.2f, 12f - 3.2f),
+                        size = Size(6.4f, 6.4f),
+                        style = stroke,
+                    )
+                    drawLine(tint, Offset(12f, 7.0f), Offset(12f, 11.8f), strokeWidth = sw, cap = StrokeCap.Round)
                 }
             }
         }
