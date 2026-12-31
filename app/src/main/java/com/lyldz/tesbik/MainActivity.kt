@@ -499,6 +499,8 @@ private fun TesbihHome(
                 showArabic = state.showArabic,
                 tapToAdvanceEnabled = state.tapToAdvanceEnabled,
                 wearEnabled = state.wearEnabled,
+                wearLifetime = state.wearCounters.lifetimeTotal(state.material),
+                wearSeed = state.wearCounters.seed(state.material),
                 soundEnabled = state.soundEnabled,
                 hapticsLevel = state.hapticsLevel,
                 dailyTotal = state.dailyTotal,
