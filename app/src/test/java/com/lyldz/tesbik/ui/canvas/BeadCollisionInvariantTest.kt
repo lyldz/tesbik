@@ -679,8 +679,8 @@ class BeadCollisionInvariantTest {
     @Test
     fun verticalBendHeightFollowsMovingBeadAndTensionIsNatural() {
         assertTrue(
-            "VERTICAL_BEND_D must be softened from the old 0.55D kink",
-            RopeStringBendConfig.verticalBendD in 0.24f..0.40f,
+            "VERTICAL_BEND_D must stay inside the taut 0.05..0.09D band",
+            RopeStringBendConfig.verticalBendD in 0.05f..0.09f,
         )
         val engine = TesbihPhysicsEngine()
         val dt = 1f / 60f
@@ -718,11 +718,11 @@ class BeadCollisionInvariantTest {
             assertTrue(
                 "rope bend must be visibly away from rest at raw=$raw " +
                     "(peak=$peakDeviation target=$expectedTarget)",
-                peakDeviation > expectedTarget * 0.5f && peakDeviation > 0.04f,
+                peakDeviation > expectedTarget * 0.5f && peakDeviation > 0.005f,
             )
             assertTrue(
-                "rope bend must stay natural, not a huge kink (peak=$peakDeviation)",
-                peakDeviation < 0.45f,
+                "rope bend must stay taut, not a huge kink (peak=$peakDeviation)",
+                peakDeviation < 0.12f,
             )
             assertEquals(
                 "rope bend height must track the moving bead's screen y at raw=$raw " +

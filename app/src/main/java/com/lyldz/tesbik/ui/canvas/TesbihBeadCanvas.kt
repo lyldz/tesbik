@@ -380,8 +380,13 @@ private class StrandRenderCache(
         // Evaluate the exact same Catmull-Rom cubic Bezier that draws the cord,
         // so every bead centre / divider / hole sits exactly on the silk.
         sampledX = RopeCurveMath.screenXAtY(curveX, ropeNodeCount, h, y)
-        sampledDxDy = RopeCurveMath.screenSlopeDxDyAtY(curveX, ropeNodeCount, h, y)
-        sampledTiltDeg = atan2(sampledDxDy, 1f) * RAD_TO_DEG
+        val rawSlope = RopeCurveMath.screenSlopeDxDyAtY(curveX, ropeNodeCount, h, y)
+        val rawTiltDeg = atan2(rawSlope, 1f) * RAD_TO_DEG
+        // Damp the raw tangent into a shared, bounded tilt. The matching slope
+        // is reused for pole placement so holes, cord entry/exit, cut silhouettes
+        // and wear marks all agree on one orientation.
+        sampledTiltDeg = BeadCutGeometry.dampedTiltDegrees(rawTiltDeg)
+        sampledDxDy = BeadCutGeometry.tangentSlopeForTiltDegrees(sampledTiltDeg)
     }
 
     fun sampleTiltDegAtY(y: Float): Float {
@@ -1949,8 +1954,9 @@ private fun DrawScope.drawStrand(
         cache.sampleAtY(y)
         val x = cache.sampledX
         val tilt = cache.sampledTiltDeg
-        if (tilt != 0f) {
-            rotate(degrees = tilt, pivot = Offset(x, y)) {
+        val rotation = BeadCutGeometry.rotationDegrees(tilt)
+        if (rotation != 0f) {
+            rotate(degrees = rotation, pivot = Offset(x, y)) {
                 drawDividerDisk(x, y, d, palette, snapGlow, lightSign, cache)
             }
         } else {
@@ -2006,8 +2012,9 @@ private fun DrawScope.drawStrandItem(
 ) {
     val depthShade = depthShadeFor(y, height, gapCenterY)
     if (kind == ITEM_KIND_IMAME) {
-        // The elongated imame follows the local rope tangent.
-        rotate(degrees = tiltDeg, pivot = Offset(x, y)) {
+        // The elongated imame follows the same damped rope tangent as the
+        // beads, cuts and thread holes.
+        rotate(degrees = BeadCutGeometry.rotationDegrees(tiltDeg), pivot = Offset(x, y)) {
             drawImame(x, y, d, palette, depthShade, lightSign, renderCache)
         }
     } else {
@@ -2229,8 +2236,9 @@ private fun DrawScope.drawThreadHole(
     tiltDeg: Float = 0f,
 ) {
     // Align the bore with the local rope tangent sampled at this pole.
-    if (tiltDeg != 0f) {
-        rotate(degrees = tiltDeg, pivot = Offset(x, poleY)) {
+    val rotation = BeadCutGeometry.rotationDegrees(tiltDeg)
+    if (rotation != 0f) {
+        rotate(degrees = rotation, pivot = Offset(x, poleY)) {
             drawThreadHoleBody(x, poleY, gapBelow, r, d, palette, lightSign)
         }
     } else {
