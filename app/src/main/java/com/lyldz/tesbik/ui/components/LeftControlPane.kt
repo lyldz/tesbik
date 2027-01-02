@@ -67,7 +67,6 @@ import com.lyldz.tesbik.data.HapticsLevel
 import com.lyldz.tesbik.data.SeriesMode
 import com.lyldz.tesbik.data.TesbihUiState
 import com.lyldz.tesbik.data.checkpointsForSeriesMode
-import com.lyldz.tesbik.data.resolveSeriesModeTarget
 import com.lyldz.tesbik.data.seriesModeLabel
 import com.lyldz.tesbik.domain.RoundCheckpoints
 import com.lyldz.tesbik.domain.TesbihatPhase
@@ -515,13 +514,8 @@ fun LeftControlPane(
             )
             Spacer(Modifier.height(2.dp))
 
-            val effectiveTarget = resolveSeriesModeTarget(
-                zikir = state.activeZikir,
-                mode = state.seriesMode,
-                customSeriesTarget = state.customSeriesTarget,
-            )
             RoundProgressSection(
-                target = effectiveTarget,
+                target = state.activeTarget,
                 seriesMode = state.seriesMode,
                 counter = state.counter,
                 completedRounds = state.completedRounds,

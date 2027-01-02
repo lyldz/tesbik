@@ -44,7 +44,7 @@ import java.time.LocalDate
 import java.util.UUID
 
 private sealed interface PersistRequest {
-    data class Snapshot(val state: TesbihUiState, val activeTarget: Int?) : PersistRequest
+    data class Snapshot(val state: TesbihUiState) : PersistRequest
     data class Count(val update: AcceptedCountUpdate) : PersistRequest
     data class EnsureSeeds(val seeds: Map<BeadMaterial, Long>) : PersistRequest
 }
@@ -65,7 +65,11 @@ class TesbihViewModel(application: Application) : AndroidViewModel(application) 
         TesbihUiState(
             activeZikir = TesbihPresets.PRESETS.first(),
             zikirs = TesbihPresets.PRESETS,
-            isLoaded = false
+            isLoaded = false,
+            activeTarget = resolveSeriesModeTarget(
+                zikir = TesbihPresets.PRESETS.first(),
+                mode = SeriesMode.M99
+            )
         )
     )
     val uiState: StateFlow<TesbihUiState> = _uiState.asStateFlow()
@@ -83,7 +87,6 @@ class TesbihViewModel(application: Application) : AndroidViewModel(application) 
     private var lastInteractionAtMs: Long = 0L
     private var currentEpochDay: Long = LocalDate.now().toEpochDay()
     private var isLoaded: Boolean = false
-    private var activeTarget: Int? = null
 
     init {
         viewModelScope.launch(Dispatchers.IO) {
@@ -92,7 +95,7 @@ class TesbihViewModel(application: Application) : AndroidViewModel(application) 
                 runCatching {
                     when (request) {
                         is PersistRequest.Snapshot ->
-                            preferences.save(request.state, request.activeTarget)
+                            preferences.save(request.state, request.state.activeTarget)
                         is PersistRequest.Count ->
                             preferences.recordCount(request.update)
                         is PersistRequest.EnsureSeeds ->
@@ -118,7 +121,6 @@ class TesbihViewModel(application: Application) : AndroidViewModel(application) 
         }
         currentEpochDay = today
         val resolvedSeries = resolveStoredSeriesState(stored, active)
-        activeTarget = resolvedSeries.target
 
         // Old installs may already have lifetime wear without a stored seed.
         // Generate and persist one once, without touching any other data.
@@ -152,6 +154,7 @@ class TesbihViewModel(application: Application) : AndroidViewModel(application) 
             wearCounters = wearCounters,
             isLoaded = true,
             customSeriesTarget = resolvedSeries.customSeriesTarget,
+            activeTarget = resolvedSeries.target,
             volumeKeyAdvanceEnabled = stored.volumeKeyAdvanceEnabled,
             keepScreenOnEnabled = stored.keepScreenOnEnabled,
             oledBlackEnabled = stored.oledBlackEnabled,
@@ -171,7 +174,7 @@ class TesbihViewModel(application: Application) : AndroidViewModel(application) 
     private fun persist() {
         if (!isLoaded) return
         ensureCurrentDay()
-        persistRequests.trySend(PersistRequest.Snapshot(_uiState.value, activeTarget))
+        persistRequests.trySend(PersistRequest.Snapshot(_uiState.value))
     }
 
     private fun newWearSeed(): Long {
@@ -359,7 +362,7 @@ class TesbihViewModel(application: Application) : AndroidViewModel(application) 
         val transition = planZikirSelectionTransition(
             currentZikir = current.activeZikir,
             currentMode = current.seriesMode,
-            currentTarget = activeTarget,
+            currentTarget = current.activeTarget,
             newZikir = zikir,
             customSeriesTarget = current.customSeriesTarget
         ) ?: return
@@ -368,10 +371,10 @@ class TesbihViewModel(application: Application) : AndroidViewModel(application) 
                 activeZikir = zikir,
                 counter = 0,
                 completedRounds = 0,
-                seriesMode = transition.mode
+                seriesMode = transition.mode,
+                activeTarget = transition.target
             )
         }
-        activeTarget = transition.target
         pendingLaunchMaterials.clear()
         physicsEngine.configure(0, 0, transition.target)
         persist()
@@ -408,10 +411,10 @@ class TesbihViewModel(application: Application) : AndroidViewModel(application) 
                     activeZikir = fallback,
                     counter = 0,
                     completedRounds = 0,
-                    seriesMode = mode
+                    seriesMode = mode,
+                    activeTarget = target
                 )
             }
-            activeTarget = target
             pendingLaunchMaterials.clear()
             physicsEngine.configure(0, 0, target)
         } else {
@@ -424,7 +427,7 @@ class TesbihViewModel(application: Application) : AndroidViewModel(application) 
         val current = _uiState.value
         val transition = planSeriesModeTransition(
             currentMode = current.seriesMode,
-            currentTarget = activeTarget,
+            currentTarget = current.activeTarget,
             activeZikir = current.activeZikir,
             newMode = mode,
             customSeriesTarget = current.customSeriesTarget
@@ -432,11 +435,11 @@ class TesbihViewModel(application: Application) : AndroidViewModel(application) 
         _uiState.update { state ->
             state.copy(
                 seriesMode = mode,
+                activeTarget = transition.target,
                 counter = 0,
                 completedRounds = 0
             )
         }
-        activeTarget = transition.target
         pendingLaunchMaterials.clear()
         physicsEngine.configure(0, 0, transition.target)
         persist()
@@ -447,7 +450,7 @@ class TesbihViewModel(application: Application) : AndroidViewModel(application) 
         val current = _uiState.value
         val transition = planSeriesModeTransition(
             currentMode = current.seriesMode,
-            currentTarget = activeTarget,
+            currentTarget = current.activeTarget,
             activeZikir = current.activeZikir,
             newMode = SeriesMode.OZEL,
             customSeriesTarget = value
@@ -465,11 +468,11 @@ class TesbihViewModel(application: Application) : AndroidViewModel(application) 
             state.copy(
                 seriesMode = SeriesMode.OZEL,
                 customSeriesTarget = value,
+                activeTarget = transition.target,
                 counter = 0,
                 completedRounds = 0
             )
         }
-        activeTarget = transition.target
         pendingLaunchMaterials.clear()
         physicsEngine.configure(0, 0, transition.target)
         persist()

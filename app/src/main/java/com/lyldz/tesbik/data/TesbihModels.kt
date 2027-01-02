@@ -181,19 +181,27 @@ fun seriesModeLabel(mode: SeriesMode, customSeriesTarget: Int? = null): String =
 }
 
 /**
- * Checkpoint state for the active series mode. OZEL uses proportional visual
- * sections (at most five) decoupled from the 33/66/99 physics thresholds; the
- * original M33/M99/M100/SERBEST modes keep [TesbihRoundModel.checkpoints].
+ * Checkpoint state for the active series mode. OZEL, SERBEST and any target
+ * outside the original 33/99/100 contract use proportional visual sections
+ * (at most five) decoupled from the 33/66/99 physics thresholds; the original
+ * M33/M99/M100 modes keep [TesbihRoundModel.checkpoints].
  */
 fun checkpointsForSeriesMode(
     seriesMode: SeriesMode,
     target: Int?,
     counter: Int,
     completedRounds: Int
-): RoundCheckpoints = if (seriesMode == SeriesMode.OZEL) {
-    TesbihRoundModel.customCheckpoints(target, counter, completedRounds)
-} else {
-    TesbihRoundModel.checkpoints(target, counter, completedRounds)
+): RoundCheckpoints {
+    val usesOriginalContract = target == 33 || target == 99 || target == 100
+    return if (
+        seriesMode == SeriesMode.OZEL ||
+        seriesMode == SeriesMode.SERBEST ||
+        !usesOriginalContract
+    ) {
+        TesbihRoundModel.customCheckpoints(target, counter, completedRounds)
+    } else {
+        TesbihRoundModel.checkpoints(target, counter, completedRounds)
+    }
 }
 
 /**
@@ -381,6 +389,8 @@ data class TesbihUiState(
     val wearCounters: WearCounters = WearCounters(),
     val isLoaded: Boolean = false,
     val customSeriesTarget: Int? = null,
+    /** Resolved physics/UI target; single source of truth for the active round. */
+    val activeTarget: Int? = null,
     val volumeKeyAdvanceEnabled: Boolean = true,
     val keepScreenOnEnabled: Boolean = true,
     val oledBlackEnabled: Boolean = false,

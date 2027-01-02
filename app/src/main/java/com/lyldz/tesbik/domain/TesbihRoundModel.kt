@@ -121,6 +121,7 @@ object TesbihRoundModel {
     /**
      * Bottom checkpoint state for the current round.
      *
+     * The original 33, 99 and 100 modes keep their exact contract:
      * - 1..32: 0 filled
      * - 33..65: 1 filled
      * - 66..99: 2 filled
@@ -128,7 +129,10 @@ object TesbihRoundModel {
      *   completedRounds): all 3 filled and glowing warmly with the
      *   BUGUN YUZ milestone cue.
      *
-     * Targets 33 and 99 keep the same section logic with 1 and 3 blocks.
+     * Other finite targets (including targets above 165, where the block count
+     * is capped at five) fill proportionally to [target], so a counter below
+     * the target never shows all blocks filled. All arithmetic uses Long to
+     * stay overflow-safe for large targets.
      */
     fun checkpoints(
         target: Int?,
@@ -141,7 +145,7 @@ object TesbihRoundModel {
             IMAME_POSITION -> 3
             else -> (
                 (target.toLong() + CHECKPOINT_INTERVAL - 1) / CHECKPOINT_INTERVAL
-                ).toInt().coerceIn(1, 5)
+                ).toInt().coerceIn(1, MAX_CUSTOM_CHECKPOINT_BLOCKS)
         }
         val completed = completedRounds > 0 && safeCounter == 0
         val reachedTarget = safeCounter >= target
@@ -154,18 +158,26 @@ object TesbihRoundModel {
                 milestone100 = target == IMAME_POSITION
             )
         }
-        var filled = 0
-        for (i in 0 until blocks) {
-            val boundary = if (target == IMAME_POSITION && i == blocks - 1) {
-                target
-            } else {
-                minOf((i + 1) * CHECKPOINT_INTERVAL, target)
+        val filled = if (target == IMAME_POSITION) {
+            // 100 mode: 33/65 boundaries, with the final block reached at 100.
+            var count = 0
+            for (i in 0 until blocks) {
+                val boundary = if (i == blocks - 1) {
+                    target
+                } else {
+                    minOf((i + 1) * CHECKPOINT_INTERVAL, target)
+                }
+                if (safeCounter >= boundary) count++
             }
-            if (safeCounter >= boundary) filled++
+            count
+        } else {
+            (
+                safeCounter.toLong() * blocks.toLong() / target.toLong()
+                ).toInt()
         }
         return RoundCheckpoints(
             blocks = blocks,
-            filled = filled.coerceIn(0, blocks),
+            filled = filled.coerceIn(0, blocks - 1),
             glowing = false,
             completedRound = false,
             milestone100 = false
@@ -201,8 +213,8 @@ object TesbihRoundModel {
             )
         }
         val filled = (
-            safeCounter.toLong() * blocks / target.toLong()
-            ).toInt().coerceIn(0, blocks)
+            safeCounter.toLong() * blocks.toLong() / target.toLong()
+            ).toInt().coerceIn(0, blocks - 1)
         return RoundCheckpoints(
             blocks = blocks,
             filled = filled,

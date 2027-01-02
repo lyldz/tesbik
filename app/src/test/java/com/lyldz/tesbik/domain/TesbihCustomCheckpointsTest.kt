@@ -87,4 +87,94 @@ class TesbihCustomCheckpointsTest {
         assertFalse(ozel100.milestone100)
         assertTrue(ozel100.completedRound)
     }
+
+    @Test
+    fun targetsAbove165NeverShowAllBlocksFilledBeforeReachingTarget() {
+        // M33 with an active-target override of 166 at counter 165.
+        val m33At165 = checkpointsForSeriesMode(SeriesMode.M33, 166, 165, 0)
+        assertEquals(5, m33At165.blocks)
+        assertTrue("filled ${m33At165.filled} must be below 5", m33At165.filled in 0..4)
+        assertFalse(m33At165.glowing)
+        assertFalse(m33At165.completedRound)
+
+        // Direct checkpoints() path for the same overflow target.
+        val direct166 = TesbihRoundModel.checkpoints(166, 165, 0)
+        assertEquals(5, direct166.blocks)
+        assertTrue(direct166.filled < direct166.blocks)
+        assertFalse(direct166.completedRound)
+
+        // SERBEST with a custom zikir target of 313.
+        val serbest165 = checkpointsForSeriesMode(SeriesMode.SERBEST, 313, 165, 0)
+        assertEquals(5, serbest165.blocks)
+        assertEquals(2, serbest165.filled)
+        assertFalse(serbest165.glowing)
+        assertFalse(serbest165.completedRound)
+
+        val serbest312 = checkpointsForSeriesMode(SeriesMode.SERBEST, 313, 312, 0)
+        assertEquals(5, serbest312.blocks)
+        assertEquals(4, serbest312.filled)
+        assertFalse(serbest312.completedRound)
+
+        val serbest313 = checkpointsForSeriesMode(SeriesMode.SERBEST, 313, 313, 0)
+        assertEquals(5, serbest313.blocks)
+        assertEquals(5, serbest313.filled)
+        assertTrue(serbest313.glowing)
+        assertTrue(serbest313.completedRound)
+        assertFalse(serbest313.milestone100)
+
+        // Large target 10000 at counter 165 stays far from full.
+        val large = checkpointsForSeriesMode(SeriesMode.SERBEST, 10_000, 165, 0)
+        assertEquals(5, large.blocks)
+        assertEquals(0, large.filled)
+        assertFalse(large.glowing)
+        assertFalse(large.completedRound)
+
+        val largeDirect = TesbihRoundModel.checkpoints(10_000, 165, 0)
+        assertEquals(5, largeDirect.blocks)
+        assertTrue(largeDirect.filled < largeDirect.blocks)
+        assertFalse(largeDirect.completedRound)
+    }
+
+    @Test
+    fun original33And99And100CheckpointContractsRemainUnchanged() {
+        for (counter in 0..32) {
+            assertEquals(0, checkpointsForSeriesMode(SeriesMode.M33, 33, counter, 0).filled)
+            assertEquals(0, checkpointsForSeriesMode(SeriesMode.M100, 100, counter, 0).filled)
+        }
+        for (counter in 33..65) {
+            val m100 = checkpointsForSeriesMode(SeriesMode.M100, 100, counter, 0)
+            assertEquals(1, m100.filled)
+            assertFalse(m100.completedRound)
+            assertFalse(m100.milestone100)
+        }
+        for (counter in 66..99) {
+            val m100 = checkpointsForSeriesMode(SeriesMode.M100, 100, counter, 0)
+            assertEquals(2, m100.filled)
+            assertFalse(m100.completedRound)
+            assertFalse(m100.milestone100)
+        }
+        val m100Done = checkpointsForSeriesMode(SeriesMode.M100, 100, 100, 0)
+        assertEquals(3, m100Done.blocks)
+        assertEquals(3, m100Done.filled)
+        assertTrue(m100Done.glowing)
+        assertTrue(m100Done.completedRound)
+        assertTrue(m100Done.milestone100)
+
+        val m33Done = checkpointsForSeriesMode(SeriesMode.M33, 33, 33, 0)
+        assertEquals(1, m33Done.blocks)
+        assertEquals(1, m33Done.filled)
+        assertTrue(m33Done.completedRound)
+        assertFalse(m33Done.milestone100)
+
+        val m99At66 = checkpointsForSeriesMode(SeriesMode.M99, 99, 66, 0)
+        assertEquals(3, m99At66.blocks)
+        assertEquals(2, m99At66.filled)
+        assertFalse(m99At66.completedRound)
+
+        val m99Done = checkpointsForSeriesMode(SeriesMode.M99, 99, 99, 0)
+        assertEquals(3, m99Done.blocks)
+        assertEquals(3, m99Done.filled)
+        assertTrue(m99Done.completedRound)
+        assertFalse(m99Done.milestone100)
+    }
 }
