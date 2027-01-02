@@ -18,6 +18,7 @@ import com.lyldz.tesbik.data.ZikirItem
 import com.lyldz.tesbik.data.isValidCustomSeriesTarget
 import com.lyldz.tesbik.data.nextLastNonOffHapticsLevel
 import com.lyldz.tesbik.data.planSeriesModeTransition
+import com.lyldz.tesbik.data.planZikirSelectionTransition
 import com.lyldz.tesbik.data.resolveSeriesModeTarget
 import com.lyldz.tesbik.data.resolveStoredSeriesState
 import com.lyldz.tesbik.data.resolveStoredZikirs
@@ -354,19 +355,25 @@ class TesbihViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun selectZikir(zikir: ZikirItem) {
-        val mode = seriesModeForTarget(zikir.defaultTarget)
-        val target = resolveTarget(zikir, mode)
+        val current = _uiState.value
+        val transition = planZikirSelectionTransition(
+            currentZikir = current.activeZikir,
+            currentMode = current.seriesMode,
+            currentTarget = activeTarget,
+            newZikir = zikir,
+            customSeriesTarget = current.customSeriesTarget
+        ) ?: return
         _uiState.update { state ->
             state.copy(
                 activeZikir = zikir,
                 counter = 0,
                 completedRounds = 0,
-                seriesMode = mode
+                seriesMode = transition.mode
             )
         }
-        activeTarget = target
+        activeTarget = transition.target
         pendingLaunchMaterials.clear()
-        physicsEngine.configure(0, 0, target)
+        physicsEngine.configure(0, 0, transition.target)
         persist()
     }
 

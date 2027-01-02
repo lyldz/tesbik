@@ -217,6 +217,36 @@ fun planSeriesModeTransition(
     return SeriesModeTransition(target = target)
 }
 
+/** Resolved result of a real zikir selection change. */
+data class ZikirSelectionTransition(
+    val mode: SeriesMode,
+    val target: Int?
+)
+
+/**
+ * Plans a zikir selection from the zikir picker. Selection is a no-op (returns
+ * null) only when the same active zikir id is re-selected and the mode/target
+ * derived from its default target already matches the current mode/target.
+ * Selecting a different zikir always transitions and resets the round, even
+ * when it resolves to the same mode/target. Re-selecting the same zikir after
+ * the user changed series mode/target also transitions to the selected zikir's
+ * resolved mode/target, matching [resolveSeriesModeTarget].
+ */
+fun planZikirSelectionTransition(
+    currentZikir: ZikirItem,
+    currentMode: SeriesMode,
+    currentTarget: Int?,
+    newZikir: ZikirItem,
+    customSeriesTarget: Int? = null
+): ZikirSelectionTransition? {
+    val mode = seriesModeForTarget(newZikir.defaultTarget)
+    val target = resolveSeriesModeTarget(newZikir, mode, customSeriesTarget)
+    if (newZikir.id == currentZikir.id && mode == currentMode && target == currentTarget) {
+        return null
+    }
+    return ZikirSelectionTransition(mode = mode, target = target)
+}
+
 /**
  * Pure result of restoring the series state from persistent storage.
  * [repaired] is true when the stored series mode/target/counter combination
