@@ -290,7 +290,6 @@ class TesbihPreferences internal constructor(
         return try {
             val array = JSONArray(raw)
             val result = ArrayList<ZikirItem>(array.length())
-            val usedIds = HashSet<String>()
             for (i in 0 until array.length()) {
                 val obj = array.optJSONObject(i) ?: continue
                 val rawName = obj.opt("name")
@@ -300,12 +299,6 @@ class TesbihPreferences internal constructor(
                 val rawId = obj.opt("id") as? String
                 val baseId = rawId?.trim()?.takeIf { it.isNotEmpty() }
                     ?: "custom_${name.hashCode()}_$i"
-                var id = baseId
-                var suffix = 1
-                while (!usedIds.add(id)) {
-                    id = "${baseId}_$suffix"
-                    suffix++
-                }
                 val arabic = (obj.opt("arabic") as? String) ?: ""
                 val target = if (obj.has("defaultTarget") && !obj.isNull("defaultTarget")) {
                     (obj.opt("defaultTarget") as? Int)?.takeIf { it > 0 }
@@ -314,7 +307,7 @@ class TesbihPreferences internal constructor(
                 }
                 result.add(
                     ZikirItem(
-                        id = id,
+                        id = baseId,
                         name = name,
                         arabic = arabic,
                         defaultTarget = target,
@@ -322,7 +315,7 @@ class TesbihPreferences internal constructor(
                     )
                 )
             }
-            result
+            deduplicateCustomZikirs(result)
         } catch (_: Throwable) {
             emptyList()
         }
@@ -399,6 +392,51 @@ internal fun customSeriesTargetPreferenceValue(target: Int?): Int =
 /** Reads the persisted int preference back into a validated target or null. */
 internal fun parseCustomSeriesTargetPreference(raw: Int?): Int? =
     sanitizeCustomSeriesTarget(raw)
+
+/**
+ * Reserves preset IDs and makes every custom zikir ID unique. Colliding or
+ * blank IDs get deterministic `_1`, `_2`, ... suffixes; non-colliding IDs and
+ * all other [ZikirItem] fields are preserved unchanged. Only custom entries
+ * are kept, so a stale `isCustom = false` record cannot shadow a preset.
+ */
+internal fun deduplicateCustomZikirs(
+    customZikirs: List<ZikirItem>,
+    presetIds: Set<String> = TesbihPresets.PRESETS.mapTo(HashSet()) { it.id }
+): List<ZikirItem> {
+    val usedIds = HashSet<String>(presetIds.size + customZikirs.size)
+    usedIds.addAll(presetIds)
+    val result = ArrayList<ZikirItem>(customZikirs.size)
+    var customIndex = 0
+    for (item in customZikirs) {
+        if (!item.isCustom) continue
+        val index = customIndex++
+        val baseId = item.id.trim().takeIf { it.isNotEmpty() }
+            ?: "custom_${item.name.hashCode()}_$index"
+        var id = baseId
+        var suffix = 1
+        while (!usedIds.add(id)) {
+            id = "${baseId}_$suffix"
+            suffix++
+        }
+        result.add(if (id == item.id) item else item.copy(id = id))
+    }
+    return result
+}
+
+/** Merges presets with deduplicated custom zikirs, keeping preset order/IDs intact. */
+internal fun mergeZikirsWithPresets(
+    customZikirs: List<ZikirItem>,
+    presets: List<ZikirItem> = TesbihPresets.PRESETS
+): List<ZikirItem> {
+    val reservedPresetIds = presets.mapTo(HashSet()) { it.id }
+    return presets + deduplicateCustomZikirs(customZikirs, reservedPresetIds)
+}
+
+/** Single source of truth for the UI zikir list rebuilt from stored state. */
+internal fun resolveStoredZikirs(
+    stored: TesbihStoredState,
+    presets: List<ZikirItem> = TesbihPresets.PRESETS
+): List<ZikirItem> = mergeZikirsWithPresets(stored.customZikirs, presets)
 
 /**
  * Pure enum wire mapping for the bead cut preference. Kept outside the
