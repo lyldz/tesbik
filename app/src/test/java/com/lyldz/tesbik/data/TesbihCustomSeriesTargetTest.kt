@@ -1,5 +1,6 @@
 package com.lyldz.tesbik.data
 
+import com.lyldz.tesbik.domain.TesbihRoundModel
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -233,5 +234,44 @@ class TesbihCustomSeriesTargetTest {
         val resolvedFree = resolveStoredSeriesState(free, preset)
         assertNull(resolvedFree.target)
         assertEquals(7, resolvedFree.counter)
+    }
+
+    @Test
+    fun uiStateActiveTargetCarriesResolvedLegacyOverrideForCheckpoints() {
+        val defaultState = TesbihUiState(
+            activeZikir = preset,
+            zikirs = TesbihPresets.PRESETS
+        )
+        assertNull("default activeTarget stays null", defaultState.activeTarget)
+
+        // Stored legacy M33 with ACTIVE_TARGET=99 keeps the override.
+        val stored = TesbihStoredState(
+            activeZikirId = preset.id,
+            counter = 50,
+            seriesMode = SeriesMode.M33,
+            activeTarget = 99,
+            hasActiveTarget = true
+        )
+        val resolved = resolveStoredSeriesState(stored, preset)
+        assertEquals(SeriesMode.M33, resolved.seriesMode)
+        assertEquals(99, resolved.target)
+
+        val uiState = defaultState.copy(
+            seriesMode = resolved.seriesMode,
+            activeTarget = resolved.target,
+            counter = resolved.counter
+        )
+        assertEquals(99, uiState.activeTarget)
+        // UI checkpoints now follow the same resolved target as the engine
+        // instead of re-deriving 33 from the M33 series mode.
+        val checkpoints = checkpointsForSeriesMode(
+            seriesMode = uiState.seriesMode,
+            target = uiState.activeTarget,
+            counter = uiState.counter,
+            completedRounds = 0
+        )
+        assertEquals(TesbihRoundModel.checkpoints(99, 50, 0), checkpoints)
+        assertEquals(1, checkpoints.filled)
+        assertFalse(checkpoints.completedRound)
     }
 }
