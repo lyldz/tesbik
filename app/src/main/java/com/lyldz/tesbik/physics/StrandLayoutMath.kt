@@ -274,13 +274,13 @@ object StrandLayoutMath {
         val required = movingHalfD + neighborHalfD
         return if (direction > 0) {
             if (neighborYD > baseYD + CONTACT_EPSILON_D) {
-                minOf(proposedYD, neighborYD - required)
+                maxOf(baseYD, minOf(proposedYD, neighborYD - required))
             } else {
                 proposedYD
             }
         } else {
             if (neighborYD < baseYD - CONTACT_EPSILON_D) {
-                maxOf(proposedYD, neighborYD + required)
+                minOf(baseYD, maxOf(proposedYD, neighborYD + required))
             } else {
                 proposedYD
             }

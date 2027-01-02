@@ -203,6 +203,10 @@ class TesbihPhysicsEngine {
 
     private var dragProgress: Float = 0f
     private var isDragging: Boolean = false
+    // Set when tap/volume-key advance cancels an active drag; suppresses a
+    // stale release velocity from the old finger-down gesture until the next
+    // updateDrag or configure/reset.
+    private var dragCanceledByAdvance: Boolean = false
     private var activeDirection: Int = 0
 
     // Spring that pulls an under-threshold release back to 0.
@@ -261,7 +265,10 @@ class TesbihPhysicsEngine {
         val initialHeightD: Float,
         var bounceCount: Int,
         var landed: Boolean,
-        var settled: Boolean
+        var settled: Boolean,
+        var seatYD: Float = 0f, // last seat used to anchor heightD
+        var seatSlot: Int = -1,
+        var seatStack: DurakStack = DurakStack.LOWER
     )
 
     /**
@@ -376,6 +383,7 @@ class TesbihPhysicsEngine {
         if (!progressFraction.isFinite()) return
         if (!isDragging) {
             // A fresh drag cancels any in-progress snap-back.
+            dragCanceledByAdvance = false
             springActive = false
             snapVelocity = 0f
             dragProgress = 0f
@@ -392,6 +400,7 @@ class TesbihPhysicsEngine {
             dragProgress < -SETTLE_EPSILON -> -1
             else -> 0
         }
+        enforceDragAgainstOpposingFlight()
     }
 
     /**
@@ -403,6 +412,14 @@ class TesbihPhysicsEngine {
      */
     fun onDragEnd(velocityGapPerSec: Float) {
         val velocity = if (velocityGapPerSec.isFinite()) velocityGapPerSec else 0f
+        if (dragCanceledByAdvance) {
+            dragCanceledByAdvance = false
+            isDragging = false
+            dragProgress = 0f
+            springActive = false
+            snapVelocity = 0f
+            return
+        }
         if (!isDragging && abs(dragProgress) <= SETTLE_EPSILON && abs(velocity) <= SETTLE_EPSILON) {
             dragProgress = 0f
             springActive = false
@@ -478,7 +495,26 @@ class TesbihPhysicsEngine {
 
     /** Queues one +1 bead immediately (tap-to-advance). */
     fun triggerTapAdvance() {
-        spawnBead(direction = 1, speed = TAP_SPAWN_VELOCITY, startProgress = 0f)
+        // An active finger drag owns the next bead in its direction. A volume
+        // key / tap advance while the finger is still down must not clone or
+        // re-index that ghost bead (which could turn a dragged bead into the
+        // next imame). Cancel the drag cleanly: a forward drag hands its
+        // current gap progress to the launched bead, an opposing undo drag is
+        // discarded in favour of the requested forward advance.
+        val startProgress = if (isDragging) {
+            val dir = dragDirection()
+            val gapProgress = dragToGapProgress(dragProgress)
+            isDragging = false
+            dragCanceledByAdvance = true
+            activeDirection = 0
+            springActive = false
+            snapVelocity = 0f
+            dragProgress = 0f
+            if (dir > 0) gapProgress else 0f
+        } else {
+            0f
+        }
+        spawnBead(direction = 1, speed = TAP_SPAWN_VELOCITY, startProgress = startProgress)
     }
 
     /**
@@ -594,6 +630,7 @@ class TesbihPhysicsEngine {
         durakDrops.clear()
         dragProgress = 0f
         isDragging = false
+        dragCanceledByAdvance = false
         activeDirection = 0
         springActive = false
         snapVelocity = 0f
@@ -886,6 +923,11 @@ class TesbihPhysicsEngine {
             if (inFlight.any { it.direction > 0 } && inFlight.any { it.direction < 0 }) {
                 enforceOpposingBeadSeparation()
             }
+            // 4c) An active finger drag shares the gap with opposing in-flight
+            //     beads. Clamp the drag at the contact boundary instead of
+            //     letting the flying bead pass through the dragged bead (and
+            //     instead of pushing the dragged bead into the lower stack).
+            enforceDragAgainstOpposingFlight()
 
             // 5) Collisions at progress >= 1, processed oldest first so events keep
             //    the visual queue order.
@@ -1001,6 +1043,52 @@ class TesbihPhysicsEngine {
             }
             if (!changed) break
             iteration++
+        }
+    }
+
+    /**
+     * Keeps the finger-dragged bead on its source side of any opposing
+     * in-flight bead. The drag always yields (its progress is pulled back
+     * toward the source slot) so a volume-key/tap launch is never stalled by
+     * the finger, while the dragged bead cannot be squeezed through the
+     * flying bead into the fixed stack or separator seam.
+     */
+    private fun enforceDragAgainstOpposingFlight() {
+        if (!isDragging || inFlight.isEmpty()) return
+        var iteration = 0
+        while (iteration < 12) {
+            val dir = dragDirection()
+            if (dir == 0) break
+            fillProbes(probes)
+            val number = dragBeadNumber(dir)
+            val pDrag = dragToGapProgress(dragProgress)
+            val yDrag = movingBeadEngineYD(dir, number, pDrag, probes) ?: break
+            val halfDrag = beadHalfHeightD(number)
+            var clamped = false
+            for (bead in inFlight) {
+                if (bead.direction != -dir) continue
+                val p = bead.progress.coerceIn(0f, 1f)
+                val yBead = movingBeadEngineYD(bead.direction, bead.beadNumber, p, probes) ?: continue
+                val required = halfDrag + beadHalfHeightD(bead.beadNumber)
+                val distance = if (dir < 0) yDrag - yBead else yBead - yDrag
+                if (distance < required - 1e-4f) {
+                    val excess = required - distance
+                    val deltaGap = excess / GAP_TO_DIAMETER_RATIO
+                    val newGap = (pDrag - deltaGap).coerceAtLeast(0f)
+                    if (newGap < pDrag - 1e-6f) {
+                        val signedGap = if (dir > 0) newGap else -newGap
+                        dragProgress = (signedGap * CONTACT_FRACTION).coerceIn(-MAX_DRAG, MAX_DRAG)
+                        clamped = true
+                    }
+                }
+            }
+            if (!clamped) break
+            iteration++
+        }
+        activeDirection = when {
+            dragProgress > SETTLE_EPSILON -> 1
+            dragProgress < -SETTLE_EPSILON -> -1
+            else -> 0
         }
     }
 
@@ -1247,7 +1335,9 @@ class TesbihPhysicsEngine {
         // Independent separator trigger: only after the durak bead has landed
         // on the lower stack does its separator start falling on its own.
         if (bead.direction > 0 && shouldShowDurakAfter(bead.beadNumber)) {
-            val seatY = lowerSeatYD(bead.beadNumber)
+            fillProbes(probes)
+            val seat = lowerSeatFor(bead.beadNumber, probes)
+            val seatY = seat.yD
             val releaseY = if (releaseDurakY.isFinite()) releaseDurakY else seatY - 1f
             val initialHeight = max(seatY - releaseY, DURAK_MIN_DROP_HEIGHT_D)
             durakDrops[bead.beadNumber] = DurakDrop(
@@ -1257,7 +1347,10 @@ class TesbihPhysicsEngine {
                 initialHeightD = initialHeight,
                 bounceCount = 0,
                 landed = false,
-                settled = false
+                settled = false,
+                seatYD = seatY,
+                seatSlot = seat.slot,
+                seatStack = seat.stack
             )
         } else if (bead.direction < 0 && shouldShowDurakAfter(bead.beadNumber)) {
             // Undo: the separator is pushed back up into the upper seam.
@@ -1457,6 +1550,75 @@ class TesbihPhysicsEngine {
         return lowerSeatFor(beadNumber, probes).yD
     }
 
+    private fun aboveNumberForDurak(durakNumber: Int): Int {
+        val cycle = TesbihRoundModel.strandCycleForTarget(currentTarget())
+        return if (cycle != null) {
+            Math.floorMod(durakNumber, cycle) + 1
+        } else {
+            durakNumber + 1
+        }
+    }
+
+    private fun beadHalfHeightD(beadNumber: Int): Float =
+        if (isImameBead(beadNumber)) DURAK_IMAME_HALF_D else DURAK_BEAD_HALF_D
+
+    /**
+     * World Y of a bead in the current layout: its moving probe trajectory if
+     * it is in flight / finger-held, otherwise its fixed stack slot. Used by
+     * the falling separator constraint so a bead that has just landed is still
+     * respected after it leaves the probe list.
+     */
+    private fun beadWorldYD(beadNumber: Int, probes: ProbeBuffer): Float? {
+        var probeIdx = -1
+        var bestProgress = -1f
+        for (i in 0 until probes.count) {
+            if (probes.number[i] == beadNumber) {
+                val p = probes.progress[i].coerceIn(0f, 1f)
+                if (p > bestProgress) {
+                    bestProgress = p
+                    probeIdx = i
+                }
+            }
+        }
+        if (probeIdx >= 0) {
+            val dir = if (probes.direction[probeIdx] >= 0) 1 else -1
+            return movingBeadEngineYD(dir, beadNumber, probes.progress[probeIdx], probes)
+        }
+        val cycle = TesbihRoundModel.strandCycleForTarget(currentTarget())
+        return if (cycle != null) {
+            val upSlot = StrandLayoutMath.upperSlotIndex(currentTarget(), counter, beadNumber)
+            val lowSlot = StrandLayoutMath.lowerSlotIndex(currentTarget(), counter, beadNumber)
+            if (lowSlot <= upSlot) {
+                computeLowerSlotYD(lowSlot, probes)
+            } else {
+                computeUpperSlotYD(upSlot, probes)
+            }
+        } else {
+            val upSlot = beadNumber - 1 - counter
+            val lowSlot = counter - beadNumber
+            when {
+                lowSlot >= 0 && upSlot < 0 -> computeLowerSlotYD(lowSlot, probes)
+                upSlot >= 0 && lowSlot < 0 -> computeUpperSlotYD(upSlot, probes)
+                else -> null
+            }
+        }
+    }
+
+    private fun durakAboveMinYD(durakNumber: Int, probes: ProbeBuffer): Float {
+        val aboveNumber = aboveNumberForDurak(durakNumber)
+        val aboveYD = beadWorldYD(aboveNumber, probes) ?: return Float.NEGATIVE_INFINITY
+        return aboveYD + beadHalfHeightD(aboveNumber) + DURAK_CLEARANCE_D
+    }
+
+    private fun dropDisplayYD(
+        drop: DurakDrop,
+        seat: DurakSeat,
+        probes: ProbeBuffer
+    ): Float {
+        val minYD = durakAboveMinYD(drop.beadNumber, probes)
+        return max(seat.yD - drop.heightD, minYD)
+    }
+
     private fun movingProbeDividerYD(
         probeIndex: Int,
         probes: ProbeBuffer
@@ -1483,43 +1645,31 @@ class TesbihPhysicsEngine {
         while (iterator.hasNext()) {
             val drop = iterator.next()
             if (drop.settled) continue
+            val seat = lowerSeatFor(drop.beadNumber, probes)
+            // A landing re-indexes the stacks and may move this separator's
+            // seat to a new slot (e.g. the bead after the seam lands on the
+            // lower stack). Re-anchor the drop height so the separator keeps
+            // its world position across the seat jump instead of jumping
+            // through the freshly landed bead.
+            if (drop.seatSlot != seat.slot || drop.seatStack != seat.stack) {
+                val worldYD = drop.seatYD - drop.heightD
+                drop.heightD = (seat.yD - worldYD).coerceAtLeast(0f)
+            }
+            drop.seatYD = seat.yD
+            drop.seatSlot = seat.slot
+            drop.seatStack = seat.stack
             drop.velocityUpD -= DURAK_GRAVITY_D_PER_SEC2 * subDt
             drop.heightD += drop.velocityUpD * subDt
-            // A queued bead above the separator may descend faster than the
-            // separator's free fall. The separator rides its incoming bead's
-            // underside instead of letting the bead pass through the disk.
-            val cycle = TesbihRoundModel.strandCycleForTarget(currentTarget())
-            val aboveNumber = if (cycle != null) {
-                Math.floorMod(drop.beadNumber, cycle) + 1
-            } else {
-                drop.beadNumber + 1
-            }
-            var aboveProgress = -1f
-            for (i in 0 until probes.count) {
-                if (
-                    probes.direction[i] > 0 &&
-                    probes.number[i] == aboveNumber &&
-                    probes.progress[i] > aboveProgress
-                ) {
-                    aboveProgress = probes.progress[i].coerceIn(0f, 1f)
-                }
-            }
-            if (aboveProgress >= 0f) {
-                val aboveYD = movingBeadEngineYD(1, aboveNumber, aboveProgress, probes)
-                if (aboveYD != null) {
-                    val seat = lowerSeatFor(drop.beadNumber, probes)
-                    val halfAbove = if (isImameBead(aboveNumber)) {
-                        DURAK_IMAME_HALF_D
-                    } else {
-                        DURAK_BEAD_HALF_D
-                    }
-                    val minYD = aboveYD + halfAbove + DURAK_CLEARANCE_D
-                    val displayYD = seat.yD - drop.heightD
-                    if (displayYD < minYD) {
-                        val pushedHeight = (seat.yD - minYD).coerceAtLeast(0f)
-                        drop.heightD = pushedHeight
-                        drop.velocityUpD = 0f
-                    }
+            // A bead above the separator (in flight, finger-held, or already
+            // landed on the fixed stack) may descend faster than the
+            // separator's free fall. The separator rides its underside
+            // instead of letting the bead pass through the disk.
+            val minYD = durakAboveMinYD(drop.beadNumber, probes)
+            if (minYD.isFinite()) {
+                val displayYD = seat.yD - drop.heightD
+                if (displayYD < minYD) {
+                    drop.heightD = (seat.yD - minYD).coerceAtLeast(0f)
+                    drop.velocityUpD = 0f
                 }
             }
             if (drop.heightD <= 0f) {
@@ -1617,7 +1767,7 @@ class TesbihPhysicsEngine {
                         phase = if (drop.landed) DurakPhase.BOUNCING else DurakPhase.FALLING,
                         stack = DurakStack.FREE,
                         recoilSlot = seat.slot,
-                        yFromGapCenterD = seat.yD - drop.heightD,
+                        yFromGapCenterD = dropDisplayYD(drop, seat, probes),
                         fallProgress = fallProgress,
                         velocityD = -drop.velocityUpD,
                         bounceCount = drop.bounceCount,

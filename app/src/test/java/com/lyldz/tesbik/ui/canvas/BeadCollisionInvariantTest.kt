@@ -1,10 +1,13 @@
 package com.lyldz.tesbik.ui.canvas
 
+import com.lyldz.tesbik.physics.DurakPhase
+import com.lyldz.tesbik.physics.DurakStack
 import com.lyldz.tesbik.physics.PhysicsDrawFrame
 import com.lyldz.tesbik.physics.RopeCurveMath
 import com.lyldz.tesbik.physics.StrandLayoutMath
 import com.lyldz.tesbik.physics.TesbihPhysicsEngine
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import kotlin.math.abs
@@ -456,6 +459,109 @@ class BeadCollisionInvariantTest {
         runAndCollect(backwardFirst, 0.25f, "dragDownWhileBackwardInFlight")
         backwardFirst.onDragEnd(0f)
         runAndCollect(backwardFirst, 1.2f, "dragDownReleaseWhileBackwardInFlight")
+    }
+
+    @Test
+    fun rapidSeamLandingsKeepDividerSeparatorClearOfEveryBead() {
+        // P2-01 regression: bead 33 nails the seam, then bead 1 lands two
+        // frames later while the 33 separator is still falling. The landing
+        // re-indexes the lower stack; the falling separator must not jump into
+        // the freshly landed bead or leave a sub-0.61D gap.
+        val engine = TesbihPhysicsEngine()
+        engine.configure(32, 0, 33)
+        fun pull() {
+            engine.updateDrag(0.6f)
+            engine.onDragEnd(0f)
+        }
+        pull()
+        repeat(2) { engine.step(1f / 60f) }
+        pull()
+        repeat(180) { frame ->
+            val layout = sampleLayout(engine)
+            assertLayoutInvariant(layout, "rapidSeam@$frame")
+            val divider = layout.duraks.first { it.number == 33 && it.hasVisual }
+            for (item in layout.items) {
+                val distance = abs(item.yD - divider.yD)
+                val required = item.halfD + dividerHalfHeightD
+                assertTrue(
+                    "rapid seam frame $frame: item ${item.number} too close to " +
+                        "divider 33; distance=$distance required>=$required",
+                    distance >= required - tol,
+                )
+            }
+            engine.step(1f / 60f)
+        }
+        assertEquals("33 target wraps to bead 1", 1, engine.snapshot.counter)
+        assertEquals(1, engine.snapshot.completedRounds)
+        val seated = engine.snapshot.duraks.first { it.beadNumber == 33 }
+        assertEquals(DurakPhase.SEATED, seated.phase)
+        assertEquals(DurakStack.LOWER, seated.stack)
+        assertTrue(engine.snapshot.inFlightBeads.isEmpty())
+    }
+
+    @Test
+    fun tapAdvanceDuringHeldDragAtImameDoesNotCloneDragIntoImameGhost() {
+        // P2-02 regression: held forward drag at 98->99 plus tap/volume advance
+        // must not count pendingDown in dragBeadNumber and turn the drag ghost
+        // into the 100 imame overlapping fixed bead 1.
+        val engine = TesbihPhysicsEngine()
+        engine.configure(98, 0, 99)
+        engine.updateDrag(0.72f)
+        assertTrue("drag should be active before tap", engine.snapshot.isDragging)
+        engine.triggerTapAdvance()
+        assertFalse("tap advance must cancel the held drag", engine.snapshot.isDragging)
+        assertEquals(0f, engine.snapshot.dragProgress, 1e-4f)
+        val inFlightAfterTap = engine.snapshot.inFlightBeads.size
+        engine.onDragEnd(8.5f)
+        assertEquals(
+            "stale release after canceled drag must not spawn a second bead",
+            inFlightAfterTap,
+            engine.snapshot.inFlightBeads.size,
+        )
+        val initialLayout = sampleLayout(engine)
+        assertLayoutInvariant(initialLayout, "imameDragTap@0")
+        assertTrue(
+            "canceled drag must not leave a moving imame ghost",
+            initialLayout.items.none { it.number == 100 && it.moving },
+        )
+        runAndCollect(engine, 1.8f, "imameDragTap")
+        assertEquals(99, engine.snapshot.counter)
+        assertTrue(engine.snapshot.inFlightBeads.isEmpty())
+    }
+
+    @Test
+    fun heldUndoDragDuringForwardAdvanceKeepsDividerClearance() {
+        // Defense note #11 regression: target=33, counter=1, dragProgress=-0.72
+        // held while tap/volume advance launches bead 2 must keep the dragged
+        // undo bead clear of divider 33 (previously ~0.6007D < 0.61D).
+        val engine = TesbihPhysicsEngine()
+        engine.configure(1, 0, 33)
+        engine.updateDrag(-0.72f)
+        engine.triggerTapAdvance()
+        assertFalse("tap advance must cancel the held undo drag", engine.snapshot.isDragging)
+        assertEquals(0f, engine.snapshot.dragProgress, 1e-4f)
+        engine.onDragEnd(-8.5f)
+        // The finger is still down; its next move re-arms the undo drag while
+        // bead 2 is flying forward through the same gap.
+        engine.updateDrag(-0.72f)
+        var frames = 0
+        val dt = 1f / 60f
+        while (frames < 40) {
+            val layout = sampleLayout(engine)
+            assertLayoutInvariant(layout, "note11@$frames")
+            val divider = layout.duraks.first { it.number == 33 && it.hasVisual }
+            for (item in layout.items.filter { it.moving }) {
+                val distance = abs(item.yD - divider.yD)
+                val required = item.halfD + dividerHalfHeightD
+                assertTrue(
+                    "note11 frame $frames: moving item ${item.number} too close " +
+                        "to divider 33; distance=$distance required>=$required",
+                    distance >= required - tol,
+                )
+            }
+            engine.step(dt)
+            frames++
+        }
     }
 
     @Test
