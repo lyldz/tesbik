@@ -74,10 +74,10 @@ data class AcceptedCountUpdate(
     val seedCandidate: Long = 0L
 )
 
-class TesbihPreferences(context: Context) {
-    private val appContext = context.applicationContext
+class TesbihPreferences internal constructor(
     private val store: DataStore<Preferences>
-        get() = appContext.tesbihDataStore
+) {
+    constructor(context: Context) : this(context.applicationContext.tesbihDataStore)
 
     /** Reactive view of the persisted state, with daily total reset on day change. */
     val state: Flow<TesbihStoredState> = store.data
@@ -147,21 +147,28 @@ class TesbihPreferences(context: Context) {
     suspend fun recordCount(update: AcceptedCountUpdate) {
         val today = LocalDate.now().toEpochDay()
         store.edit { prefs ->
+            val raw = prefs.asNameMap()
             prefs[Keys.COUNTER] = update.counter.coerceAtLeast(0)
             prefs[Keys.COMPLETED_ROUNDS] = update.completedRounds.coerceAtLeast(0)
             prefs[Keys.DAILY_TOTAL] = update.dailyTotal.coerceAtLeast(0)
             prefs[Keys.DAILY_EPOCH_DAY] = today
+            val lifetimeKey = Keys.wearLifetime(update.material)
             if (update.lifetimeDelta > 0) {
-                val lifetimeKey = Keys.wearLifetime(update.material)
                 prefs[lifetimeKey] = WearCounters.incrementLifetimeTotal(
-                    prefs[lifetimeKey] ?: 0L,
+                    readLongSafe(raw, lifetimeKey),
                     update.lifetimeDelta
                 )
+            } else if (update.lifetimeDelta == 0 && raw.hasNonLongValue(lifetimeKey)) {
+                prefs[lifetimeKey] = 0L
             }
             val seedKey = Keys.wearSeed(update.material)
-            val existingSeed = prefs[seedKey] ?: 0L
-            if (existingSeed == 0L && update.seedCandidate != 0L) {
-                prefs[seedKey] = update.seedCandidate
+            val existingSeed = readLongSafe(raw, seedKey)
+            if (existingSeed == 0L) {
+                if (update.seedCandidate != 0L) {
+                    prefs[seedKey] = update.seedCandidate
+                } else if (raw.hasNonLongValue(seedKey)) {
+                    prefs[seedKey] = 0L
+                }
             }
         }
     }
@@ -173,10 +180,11 @@ class TesbihPreferences(context: Context) {
     suspend fun ensureSeeds(seeds: Map<BeadMaterial, Long>) {
         if (seeds.isEmpty()) return
         store.edit { prefs ->
+            val raw = prefs.asNameMap()
             for ((material, seed) in seeds) {
                 if (seed == 0L) continue
                 val key = Keys.wearSeed(material)
-                if ((prefs[key] ?: 0L) == 0L) {
+                if (readLongSafe(raw, key) == 0L) {
                     prefs[key] = seed
                 }
             }
@@ -188,7 +196,7 @@ class TesbihPreferences(context: Context) {
         // Read through the name->value map and check each wire type so a
         // mismatched preference value falls back safely instead of throwing
         // ClassCastException and wiping every setting in the ViewModel.
-        val raw = asMap().entries.associate { it.key.name to it.value }
+        val raw = asNameMap()
         fun readString(key: Preferences.Key<String>): String? = raw[key.name] as? String
         fun readInt(key: Preferences.Key<Int>): Int? = raw[key.name] as? Int
         fun readLong(key: Preferences.Key<Long>): Long? = raw[key.name] as? Long
@@ -200,8 +208,8 @@ class TesbihPreferences(context: Context) {
         val seeds = HashMap<BeadMaterial, Long>(BeadMaterial.values().size)
         for (material in BeadMaterial.values()) {
             lifetimeTotals[material] =
-                (readLong(Keys.wearLifetime(material)) ?: 0L).coerceAtLeast(0L)
-            seeds[material] = readLong(Keys.wearSeed(material)) ?: 0L
+                readLongSafe(raw, Keys.wearLifetime(material)).coerceAtLeast(0L)
+            seeds[material] = readLongSafe(raw, Keys.wearSeed(material))
         }
         val seriesMode = parseEnum(readString(Keys.SERIES_MODE), SeriesMode.M99)
         val storedActiveTarget = readInt(Keys.ACTIVE_TARGET)
@@ -465,3 +473,17 @@ internal fun resolveStoredLastNonOffHapticsLevel(
  */
 internal fun resolveStoredBooleanPreference(rawValue: Any?, defaultValue: Boolean): Boolean =
     rawValue as? Boolean ?: defaultValue
+
+/**
+ * Flattens preference keys by name so reads match by wire name rather than by
+ * a typed [Preferences.Key] instance and can safely reject mismatched types.
+ */
+internal fun Preferences.asNameMap(): Map<String, Any> =
+    asMap().entries.associate { it.key.name to it.value }
+
+/** Reads a [Long] preference by name, returning 0 for missing or corrupt types. */
+internal fun readLongSafe(raw: Map<String, Any>, key: Preferences.Key<Long>): Long =
+    raw[key.name] as? Long ?: 0L
+
+internal fun Map<String, Any>.hasNonLongValue(key: Preferences.Key<Long>): Boolean =
+    containsKey(key.name) && this[key.name] !is Long
