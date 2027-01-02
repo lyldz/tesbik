@@ -20,6 +20,7 @@ import com.lyldz.tesbik.data.nextLastNonOffHapticsLevel
 import com.lyldz.tesbik.data.planSeriesModeTransition
 import com.lyldz.tesbik.data.resolveSeriesModeTarget
 import com.lyldz.tesbik.data.resolveStoredSeriesState
+import com.lyldz.tesbik.data.resolveStoredZikirs
 import com.lyldz.tesbik.data.seriesModeForTarget
 import com.lyldz.tesbik.data.toggleHapticsLevel
 import com.lyldz.tesbik.domain.LaunchMaterialQueue
@@ -107,8 +108,7 @@ class TesbihViewModel(application: Application) : AndroidViewModel(application) 
 
     private fun applyStoredState(stored: TesbihStoredState) {
         val today = LocalDate.now().toEpochDay()
-        val custom = stored.customZikirs.filter { it.isCustom }
-        val allZikirs = TesbihPresets.PRESETS + custom
+        val allZikirs = resolveStoredZikirs(stored)
         val active = allZikirs.firstOrNull { it.id == stored.activeZikirId } ?: allZikirs.first()
         val dailyTotal = if (stored.dailyEpochDay == today) {
             stored.dailyTotal.coerceAtLeast(0)
